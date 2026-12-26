@@ -30,6 +30,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --locked
       - run: cargo build --release --locked; mv target/release/cleansweep.exe Cleansweep.exe; (Get-Item Cleansweep.exe).VersionInfo | Format-List ProductName, FileDescription, ProductVersion
+      - name: Does it open?
+        run: $p = Start-Process ./Cleansweep.exe --demo -PassThru; sleep 8; $p.Refresh(); if ($p.HasExited -or !$p.MainWindowHandle) { throw "It did not stay open." }; "It runs, with the window $($p.MainWindowTitle)"; Stop-Process $p
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: Cleansweep.exe }
   linux:
@@ -39,6 +41,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -q && sudo apt-get install -y -q libxkbcommon-dev libwayland-dev >/dev/null
       - run: cargo test --locked && cargo build --release --locked
+      - name: Does it open?
+        run: |
+          echo "It needs $(objdump -T target/release/cleansweep | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)"
+          sudo apt-get install -y -q xvfb libxkbcommon-x11-0 libgl1-mesa-dri libegl1 >/dev/null
+          xvfb-run -a timeout 8 target/release/cleansweep --demo || [ $? = 124 ] # still open when the time is up
       - run: python3 package/licenses.py > Licenses.txt && tar -czf Cleansweep-Linux.tar.gz Licenses.txt -C target/release cleansweep
       - uses: actions/upload-artifact@v4
         with: { name: linux, path: "Cleansweep-Linux.tar.gz\nLicenses.txt" }

@@ -87,7 +87,7 @@ guarded /tmp/guard.sb guarded yes
 guarded /tmp/guard-no-finder.sb nofinder no
 pkill -x cleansweep
 [ -d ~/Library/Application\ Support/Chat/resources/app/node_modules/a ] || bad="$bad chat"
-# May an app that is signed like this one ask Finder for help? And does the entitlement make the difference?
+# May an app that is signed like this one ask Finder for help? First without the entitlement, then with it.
 cat > /tmp/ask.swift <<'S'
 import Foundation
 let p = Process(), out = Pipe(); p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript"); p.arguments = ["-e", "tell application \"Finder\" to get name of home"]; p.standardOutput = out; p.standardError = out
@@ -96,12 +96,12 @@ let answer = p.isRunning ? "macOS asks the person" : String(data: out.fileHandle
 try! answer.write(toFile: CommandLine.arguments[1], atomically: true, encoding: .utf8); p.terminate()
 S
 swiftc /tmp/ask.swift -o /tmp/ask
-for k in with without; do
+for k in without with; do
   a=/tmp/Ask-$k.app; mkdir -p $a/Contents/MacOS; cp /tmp/ask $a/Contents/MacOS/ask; plutil -create xml1 $a/Contents/Info.plist
   plutil -insert CFBundleExecutable -string ask $a/Contents/Info.plist; plutil -insert CFBundleIdentifier -string art.dxie.ask-$k $a/Contents/Info.plist
   plutil -insert NSAppleEventsUsageDescription -string "A test." $a/Contents/Info.plist
   rights=(); [ $k = with ] && rights=(--entitlements package/mac.entitlements)
   codesign --force --options runtime "${rights[@]}" --sign - $a; open $a --args /tmp/ask-$k.txt; sleep 10; echo "FINDER asked $k the entitlement: $(cat /tmp/ask-$k.txt)"
 done
-picture finder_question; grep -q "not authori[sz]ed\|-1743" /tmp/ask-with.txt && bad="$bad entitlement"
+picture finder_question; grep -q "asks the person" /tmp/ask-with.txt || bad="$bad entitlement"
 echo "WRONG:${bad:- nothing}"; [ -z "$bad" ]
