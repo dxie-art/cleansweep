@@ -1,9 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod core;
 mod demo;
+mod kind;
 mod made;
+mod safe;
+mod scan;
+mod size;
+mod system;
+#[cfg(test)]
+mod tests;
+mod trash;
 
-use crate::core::*;
+use crate::{kind::*, safe::*, scan::*, size::*, system::*, trash::*};
 use eframe::egui::{self, vec2, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};

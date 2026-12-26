@@ -5,7 +5,7 @@
 //! company, while people add one at a time. The rules come from the output of real tools, and
 //! `.github/real-projects.sh` makes that output again to test them.
 
-use crate::core::Kind;
+use crate::kind::Kind;
 use std::collections::HashSet;
 use std::fs::{self, Metadata};
 use std::path::{Component, Path, PathBuf};

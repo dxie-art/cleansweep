@@ -1,7 +1,12 @@
-use super::*;
-use std::fs::File;
-use std::collections::BTreeMap;
+use crate::{kind::*, made, safe::*, scan::*, size::*, system::*, trash::*};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime};
 
 struct Tree(PathBuf);
 impl Tree {
@@ -692,16 +697,20 @@ fn notices_programs_that_really_run() {
 /// Nothing in the app deletes for good, except the samples it made itself.
 #[test]
 fn only_the_samples_are_ever_deleted() {
-    for (file, text) in [("core.rs", include_str!("core.rs")), ("main.rs", include_str!("main.rs")), ("made.rs", include_str!("made.rs"))] {
-for word in ["remove_dir_all", "remove_file", "purge", "empty_trash", "unlink", "DeleteItem", "rm -"] {
-            assert!(!text.contains(word), "{file} has {word}");
-        }
+    let mut files: Vec<_> = fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().flatten().map(|e| e.path()).collect();
+    files.retain(|p| !p.ends_with("tests.rs"));
+    let count = |what: &str| files.iter().map(|p| (p.file_name().unwrap().to_str().unwrap(), fs::read_to_string(p).unwrap().matches(what).count())).filter(|c| c.1 > 0).collect::<Vec<_>>();
+    assert!(files.len() > 8 && files.iter().all(|p| p.extension().unwrap() == "rs"));
+    for word in ["remove_file", "purge", "empty_trash", "unlink", "DeleteItem", "rm -"] {
+        assert_eq!(count(word), [], "{word}");
     }
-    assert_eq!(include_str!("demo.rs").matches("remove_").count(), 1);
+    assert_eq!(count("remove_dir_all"), [("demo.rs", 1)]);
     // The rehearsal removes its own empty folder, with a call that fails on anything that is not empty.
-    assert_eq!(include_str!("core.rs").matches("fs::remove").count(), 1);
-    // Files are written in one place in the app: the path of the last folder.
-    assert_eq!(include_str!("core.rs").matches("fs::write").count() + include_str!("main.rs").matches("fs::write").count(), 1);
+    let mut all = count("fs::remove");
+    all.sort();
+    assert_eq!(all, [("demo.rs", 1), ("trash.rs", 1)]);
+    // Files are written in one place in the app, the path of the last folder. The rest are the samples.
+    assert_eq!(count("fs::write").iter().filter(|c| c.0 != "demo.rs").collect::<Vec<_>>(), [&("system.rs", 1)]);
 }
 
 /// Random piles of projects with someone's own files strewn in. Whatever the app selects by itself is moved,
