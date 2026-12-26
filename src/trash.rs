@@ -25,7 +25,7 @@ pub fn to_bin(path: &Path) -> Result<Option<PathBuf>, String> {
 pub fn to_bin(path: &Path) -> Result<Option<PathBuf>, String> {
     trash::delete(path).map_err(reason)?;
     match in_bin(path) {
-        Ok(true) => Ok(None),
+        Ok(items) if !items.is_empty() => Ok(None),
         _ => Err(LOST.into()),
     }
 }
@@ -42,8 +42,8 @@ pub fn reason(e: trash::Error) -> String {
 /// The app stops at once when it reads this.
 pub const LOST: &str = "The system took it, but it cannot be found in the Trash. Nothing else was moved.";
 #[cfg(not(target_os = "macos"))]
-pub fn in_bin(path: &Path) -> Result<bool, trash::Error> {
-    Ok(trash::os_limited::list()?.iter().any(|i| i.original_path() == plain(path)))
+pub fn in_bin(path: &Path) -> Result<Vec<trash::TrashItem>, trash::Error> {
+    Ok(trash::os_limited::list()?.into_iter().filter(|i| i.original_path() == plain(path)).collect())
 }
 
 /// Takes a folder out of the Trash again. Never replaces anything.
@@ -63,7 +63,7 @@ pub fn put_back(path: &Path, trashed: Option<&Path>) -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let mut same: Vec<_> = trash::os_limited::list().map_err(|e| e.to_string())?.into_iter().filter(|i| i.original_path() == plain(path)).collect();
+        let mut same = in_bin(path).map_err(|e| e.to_string())?;
         same.sort_by_key(|i| i.time_deleted);
         let last = same.pop().ok_or("It is no longer in the Trash.")?;
         trash::os_limited::restore_all([last]).map_err(|e| e.to_string())

@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 const BIN: &str = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
@@ -267,7 +267,8 @@ impl App {
         let (tx, rx) = channel();
         self.scan = Some(rx);
         let progress = self.progress.clone();
-        std::thread::spawn(move || scan(&root, &places, progress, tx));
+        let home = self.home.clone();
+        std::thread::spawn(move || scan(&root, &places, home, OnceLock::new(), progress, tx));
     }
 
     fn choose(&mut self) {

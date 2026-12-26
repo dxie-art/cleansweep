@@ -4,7 +4,7 @@ use crate::kind::*;
 use crate::made::Judge;
 use crate::safe::*;
 use crate::size::*;
-use crate::system::{home, xcode_is_open};
+use crate::system::xcode_is_open;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -73,8 +73,11 @@ impl Doubts<'_> {
         }
     }
 }
+/// The newest change, and the names of the files in lower case.
+type Sources = (Option<SystemTime>, HashSet<String>);
+
 /// Newest modified time and the names of the project's own files, leaving out build output and `.git`.
-pub fn sources(project: &Path, cancel: &AtomicBool) -> (Option<SystemTime>, HashSet<String>) {
+pub fn sources(project: &Path, cancel: &AtomicBool) -> Sources {
     let (mut newest, mut names) = (None, HashSet::new());
     let mut stack = vec![project.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -170,7 +173,7 @@ pub struct Scan {
     tx: Sender<Event>,
     home: Option<PathBuf>,
     uses: OnceLock<Uses>,
-    projects: Mutex<HashMap<PathBuf, Arc<OnceLock<(Option<SystemTime>, HashSet<String>)>>>>,
+    projects: Mutex<HashMap<PathBuf, Arc<OnceLock<Sources>>>>,
 }
 
 impl Scan {
@@ -243,12 +246,9 @@ pub fn starts(root: &Path, places: &[PathBuf], home: Option<&Path>) -> Vec<PathB
     std::iter::once(root.to_path_buf()).chain(places.iter().filter(|p| !reached(p)).cloned()).collect()
 }
 
-/// Scans `root` (already canonical) and `places`, and sends each finding as it is measured. Blocks until finished.
-pub fn scan(root: &Path, places: &[PathBuf], progress: Arc<Progress>, tx: Sender<Event>) {
-    scan_as(root, places, home(), OnceLock::new(), progress, tx);
-}
-
-pub fn scan_as(root: &Path, places: &[PathBuf], home: Option<PathBuf>, uses: OnceLock<Uses>, progress: Arc<Progress>, tx: Sender<Event>) {
+/// Scans `root` (already canonical) and `places`, and sends each finding as it is measured. Blocks until
+/// finished. What is in use is found out once, and only when something was found.
+pub fn scan(root: &Path, places: &[PathBuf], home: Option<PathBuf>, uses: OnceLock<Uses>, progress: Arc<Progress>, tx: Sender<Event>) {
     let s = Scan { progress, tx, home, uses, projects: Mutex::default() };
     let all = starts(root, places, s.home.as_deref());
     // Half the computer at most, so that everything else keeps running well.

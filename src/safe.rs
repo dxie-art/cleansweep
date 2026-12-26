@@ -102,11 +102,13 @@ pub fn protected_item(path: &Path, home: Option<&Path>) -> Option<&'static str> 
     protected(project, home)
 }
 
+/// A program's name, a file or folder it uses, and whether that is the folder it works in.
+type Program = (String, PathBuf, bool);
+
 /// What runs, starts by itself or is linked from elsewhere, at one moment.
 #[derive(Default)]
 pub struct Uses {
-    /// The program's name, a file or folder it uses, and whether that is the folder it works in.
-    pub programs: Vec<(String, PathBuf, bool)>,
+    pub programs: Vec<Program>,
     /// The settings of background jobs, as text.
     pub jobs: String,
     pub links: Vec<PathBuf>,
@@ -120,7 +122,7 @@ impl Uses {
     /// was left open does not count.
     pub fn program_in(&self, path: &Path, project: &Path) -> Option<&str> {
         const SHELLS: [&str; 14] = ["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "nu", "pwsh", "login", "tmux", "screen", "tmux: server", "tmux: client"];
-        let counts = |(name, at, works_in): &&(String, PathBuf, bool)| {
+        let counts = |(name, at, works_in): &&Program| {
             at.starts_with(path) || (*works_in && at.starts_with(project) && !SHELLS.contains(&name.trim_start_matches('-')))
         };
         self.programs.iter().find(counts).map(|p| p.0.as_str())
@@ -138,7 +140,7 @@ impl Uses {
 
 /// Reads `lsof -Fpcn`: a line for each program (p, c), then its files (f, n).
 #[cfg(any(target_os = "macos", test))]
-pub fn read_lsof(text: &str, me: &str) -> Vec<(String, PathBuf, bool)> {
+pub fn read_lsof(text: &str, me: &str) -> Vec<Program> {
     let (mut found, mut name, mut mine, mut works_in) = (vec![], String::new(), false, false);
     for line in text.lines().filter(|l| l.is_char_boundary(1)) {
         let (tag, rest) = line.split_at(1.min(line.len()));
@@ -153,13 +155,13 @@ pub fn read_lsof(text: &str, me: &str) -> Vec<(String, PathBuf, bool)> {
     found
 }
 #[cfg(target_os = "macos")]
-pub fn programs() -> Vec<(String, PathBuf, bool)> {
+pub fn programs() -> Vec<Program> {
     // Working folders, and programs with everything they have loaded.
     let o = Command::new("/usr/sbin/lsof").args(["-w", "-n", "-P", "-b", "-d", "cwd,txt", "-Fpcfn"]).output();
     o.map_or(vec![], |o| read_lsof(&String::from_utf8_lossy(&o.stdout), &std::process::id().to_string()))
 }
 #[cfg(target_os = "linux")]
-pub fn programs() -> Vec<(String, PathBuf, bool)> {
+pub fn programs() -> Vec<Program> {
     let mut found = vec![];
     for e in entries(Path::new("/proc")) {
         let p = e.path();
@@ -178,7 +180,7 @@ pub fn programs() -> Vec<(String, PathBuf, bool)> {
 }
 /// Windows itself refuses to move a folder that a program uses.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn programs() -> Vec<(String, PathBuf, bool)> {
+pub fn programs() -> Vec<Program> {
     vec![]
 }
 

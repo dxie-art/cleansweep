@@ -363,7 +363,6 @@ fn dotnet(f: &File) -> bool {
     let settings = ends_in(name, &[".deps.json", ".runtimeconfig.json", ".runtimeconfig.dev.json", ".sourcelink.json", ".assets.json", ".dgspec.json", ".nuget.cache", ".filelistabsolute.txt"])
         || name.contains("staticwebassets")
         || name.starts_with("publishoutputs.")
-        || name.contains(".nuget.g.")
         || name == "rpswa.dswa.cache.json"
         || (f.ends() == "cs" && ["assemblyinfo", "assemblyattributes", ".g.", "globalusings"].iter().any(|w| name.contains(w)));
     // The documentation of a library has its name.

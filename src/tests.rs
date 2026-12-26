@@ -42,7 +42,7 @@ impl Tree {
     }
     fn scan(&self) -> Vec<Arc<Item>> {
         let (tx, rx) = channel();
-        scan(&self.0, &[], Arc::default(), tx);
+        scan(&self.0, &[], home(), OnceLock::new(), Arc::default(), tx);
         let mut v = listed(rx);
         v.sort_by(|a, b| a.path.cmp(&b.path));
         v
@@ -55,7 +55,7 @@ impl Tree {
         let (tx, rx) = channel();
         let uses = OnceLock::new();
         let _ = uses.set(Uses::default());
-        scan_as(root, &xcode_places(home), home.map(Path::to_path_buf), uses, Arc::default(), tx);
+        scan(root, &xcode_places(home), home.map(Path::to_path_buf), uses, Arc::default(), tx);
         let mut v = listed(rx);
         v.sort_by(|a, b| a.path.cmp(&b.path));
         v
@@ -274,7 +274,7 @@ fn cancel_stops_the_scan() {
     let progress = Arc::new(Progress::default());
     progress.cancel.store(true, Ordering::Relaxed);
     let (tx, rx) = channel();
-    scan(&t.0, &[], progress, tx);
+    scan(&t.0, &[], home(), OnceLock::new(), progress, tx);
     assert!(matches!(rx.into_iter().collect::<Vec<_>>()[..], [Event::Done { cancelled: true }]));
 }
 
@@ -411,7 +411,7 @@ fn finds_what_xcode_really_writes() {
     let places = xcode_places(Some(&home));
     let search = || {
         let (tx, rx) = channel();
-        scan(&t.0, &places, Arc::default(), tx);
+        scan(&t.0, &places, Some(home.clone()), OnceLock::new(), Arc::default(), tx);
         let mut v = listed(rx);
         v.sort_by(|a, b| a.path.cmp(&b.path));
         v
@@ -476,7 +476,7 @@ fn searches_xcodes_own_places_beside_the_chosen_folder() {
     let (home, root) = (t.0.join("me"), t.0.join("me/Developer"));
     let places = xcode_places(Some(&home));
     let (tx, rx) = channel();
-    scan(&root, &places, Arc::default(), tx);
+    scan(&root, &places, crate::system::home(), OnceLock::new(), Arc::default(), tx);
     let mut got = listed(rx);
     got.sort_by_key(|i| i.path.clone());
     assert_eq!(got.iter().map(|i| i.project_name()).collect::<Vec<_>>(), ["a", "Module cache", "iPhone18,1 26.1 (23B85)"]);
@@ -940,10 +940,10 @@ mod windows {
         to_bin(&dir).unwrap();
         assert!(outside.exists());
         // Explorer empties the bin with the same shell operation.
-        let ours: Vec<_> = trash::os_limited::list().unwrap().into_iter().filter(|i| i.original_path() == plain(&dir)).collect();
+        let ours = in_bin(&dir).unwrap();
         assert_eq!(ours.len(), 1);
         trash::os_limited::purge_all(&ours).unwrap();
-        assert!(!in_bin(&dir).unwrap(), "it was not emptied");
+        assert!(in_bin(&dir).unwrap().is_empty(), "it was not emptied");
         eprintln!("RESULT emptied, and the file outside is there: {}", outside.exists());
         assert!(outside.exists(), "emptying the bin followed the link");
     }
@@ -982,7 +982,7 @@ fn a_link_in_a_moved_folder_leads_nowhere_dangerous() {
 fn the_samples_can_be_searched() {
     let d = crate::demo::Demo::create().unwrap();
     let (tx, rx) = channel();
-    scan(&d.root, &[], Arc::default(), tx);
+    scan(&d.root, &[], home(), OnceLock::new(), Arc::default(), tx);
     let items = listed(rx);
     assert_eq!(items.len(), 17);
     let now = SystemTime::now();
@@ -1002,7 +1002,7 @@ fn tells_real_output_from_what_people_put_there() {
     let (tx, rx) = channel();
     let uses = OnceLock::new();
     let _ = uses.set(Uses::default());
-    scan_as(&root, &[], None, uses, Arc::default(), tx);
+    scan(&root, &[], None, uses, Arc::default(), tx);
     let mut items = listed(rx);
     items.sort_by(|a, b| a.path.cmp(&b.path));
     assert!(items.len() >= 5, "too few tools: {}", items.len());
