@@ -10,9 +10,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const BIN: &str = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
-const SIDE: f32 = 224.0;
+const SIDE: f32 = 236.0;
+/// How far the sidebar stays away from the window's edges.
+const GAP: f32 = 8.0;
 /// The Mac's window buttons lie on top of the sidebar.
-const TOP: f32 = if cfg!(target_os = "macos") { 40.0 } else { 20.0 };
+const TOP: f32 = if cfg!(target_os = "macos") { 54.0 } else { 22.0 };
 const AGES: [(u64, &str); 4] = [(30, "Untouched for 1 month"), (90, "Untouched for 3 months"), (180, "Untouched for 6 months"), (0, "Any age")];
 
 fn plural(n: usize, word: &str) -> String {
@@ -325,7 +327,7 @@ impl App {
                 say(ui, p, 15.0, l.pink);
             }
             ui.add_space(14.0);
-            let mut wide = |words: &str, strong| button(ui, words, if strong { l.button } else { l.fill }, 280.0, true).clicked();
+            let mut wide = |words: &str, strong| button(ui, words, strong, 280.0, true).clicked();
             for (n, p) in likely.iter().enumerate() {
                 if wide(&self.tilde(p), n == 0) {
                     open = Some(p.clone());
@@ -455,7 +457,7 @@ impl App {
         let mut tools = ui.new_child(egui::UiBuilder::new().id_salt("tools").max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)));
         tools.spacing_mut().item_spacing.x = 10.0;
         let ready = n > 0 && self.scan.is_none() && self.moving.is_none();
-        if button(&mut tools, &format!("Move to {BIN}"), l.button, 72.0, ready).clicked() {
+        if button(&mut tools, &format!("Move to {BIN}"), true, 72.0, ready).clicked() {
             self.confirm = true;
             self.xcode_open = self.sample.is_none() && xcode_is_open();
             if self.sample.is_none() && self.way_back.is_none() && self.rehearsal.is_none() {
@@ -475,12 +477,11 @@ impl App {
         let words = ui.painter().layout_no_wrap(now.into(), medium(15.0), l.ink);
         let (r, hit) = ui.allocate_exact_size(vec2(words.size().x + 48.0, 40.0), Sense::click());
         hit.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, true, now));
-        ui.painter().rect_filled(r, 20.0, if hit.hovered() { l.chosen } else { l.fill });
-        ring(ui, &hit, r, 20.0);
+        capsule(ui, &hit, false);
         ui.painter().galley(Pos2::new(r.left() + 18.0, r.center().y - words.size().y / 2.0), words, l.ink);
         arrow(ui, Pos2::new(r.right() - 20.0, r.center().y + 0.5), false, l.soft);
         let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
-        let frame = sheet(l, l.page, 14, Margin::same(6)).shadow(shadow(ui, 6, 26, 90));
+        let frame = sheet(l, 16, Margin::same(6));
         let mut chosen = None;
         egui::Popup::menu(&hit).gap(6.0).frame(frame).show(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -536,7 +537,7 @@ impl App {
         // The scroll bar runs in the margin, beside the sizes.
         let area = ui.available_rect_before_wrap();
         let mut wide = ui.new_child(egui::UiBuilder::new().id_salt("rows").max_rect(area.with_max_x(area.right() + 26.0)));
-        egui::ScrollArea::vertical().auto_shrink(false).show(&mut wide, |ui| {
+        let shown = egui::ScrollArea::vertical().auto_shrink(false).show(&mut wide, |ui| {
             ui.add_space(4.0);
             for i in &rows {
                 if self.row(ui, i, columns, largest, now) {
@@ -545,6 +546,11 @@ impl App {
             }
             ui.add_space(if self.outcome.finished { 120.0 } else { 20.0 });
         });
+        // Rows run out softly where the list goes on.
+        let (above, view) = (shown.state.clamped_offset().y, area.expand2(vec2(12.0, 0.0)));
+        let below = shown.content_size.y - shown.inner_rect.height() - above;
+        ramp(ui, view.with_max_y(view.top() + 22.0), 0.0, l.page.gamma_multiply((above / 22.0).clamp(0.0, 1.0)), true);
+        ramp(ui, view.with_min_y(view.bottom() - 44.0), 0.0, l.page.gamma_multiply((below / 44.0).clamp(0.0, 1.0)), false);
         if let Some(p) = toggled.filter(|_| self.moving.is_none()) {
             if !self.picked.remove(&p) {
                 self.picked.insert(p);
@@ -619,7 +625,7 @@ impl App {
             ui.add_space(14.0);
             let time = ui.input(|i| i.time);
             let fresh = self.copied.is_some_and(|t| time - t < 1.6);
-            if button(ui, if fresh { "Copied" } else { "Copy" }, l.fill, 72.0, true).clicked() {
+            if button(ui, if fresh { "Copied" } else { "Copy" }, false, 72.0, true).clicked() {
                 ui.ctx().copy_text(SIMULATOR_COMMAND.to_string());
                 self.copied = Some(time);
                 ui.ctx().request_repaint_after(Duration::from_millis(1700));
@@ -634,7 +640,7 @@ impl App {
         let (mut back, mut done) = (false, false);
         egui::Area::new(egui::Id::unique("result")).anchor(Align2::CENTER_BOTTOM, vec2(SIDE / 2.0, -20.0)).show(ctx, |ui| {
             let l = look(ui);
-            sheet(l, l.glass, 24, Margin { left: 22, right: 12, top: 12, bottom: 12 }).shadow(shadow(ui, 8, 30, 100)).show(ui, |ui| {
+            sheet(l, 26, Margin { left: 24, right: 14, top: 14, bottom: 14 }).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.vertical(|ui| {
@@ -654,7 +660,7 @@ impl App {
                         }
                     });
                     ui.add_space(8.0);
-                    let mut small = |words: &str| button(ui, words, l.chosen, 72.0, true).clicked();
+                    let mut small = |words: &str| button(ui, words, false, 72.0, true).clicked();
                     if moved {
                         back = (self.sample.is_some() || self.way_back != Some(WayBack::ByHand)) && small("Put back");
                         if self.sample.is_none() && small(&format!("Open {BIN}")) {
@@ -698,7 +704,7 @@ impl App {
         };
         let mut go = false;
         let l = if ctx.theme() == egui::Theme::Dark { &DARK } else { &LIGHT };
-        let modal = egui::Modal::new(egui::Id::unique("confirm")).frame(sheet(l, l.page, 20, Margin::same(24))).backdrop_color(Color32::from_black_alpha(70)).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("confirm")).frame(sheet(l, 24, Margin::same(24))).backdrop_color(Color32::from_black_alpha(70)).show(ctx, |ui| {
             ui.set_width(400.0);
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.label(text(format!("Move {} to the {BIN}?", plural(picked.len(), "folder")), semibold(21.0), l.ink));
@@ -718,8 +724,8 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                go = button(ui, &format!("Move to {BIN}"), l.button, 72.0, matches!(way, Some(WayBack::Yes | WayBack::ByHand))).clicked();
-                go || button(ui, "Cancel", l.fill, 72.0, true).clicked()
+                go = button(ui, &format!("Move to {BIN}"), true, 72.0, matches!(way, Some(WayBack::Yes | WayBack::ByHand))).clicked();
+                go || button(ui, "Cancel", false, 72.0, true).clicked()
             })
             .inner
         });
@@ -760,11 +766,14 @@ impl eframe::App for App {
             egui::CentralPanel::default().frame(page).show(ui, |ui| self.welcome(ui));
             return;
         }
-        let side = Frame::new().fill(l.side).inner_margin(Margin { left: 12, right: 12, top: 0, bottom: 14 });
-        egui::Panel::left("side").exact_size(SIDE).resizable(false).show_separator_line(false).frame(side).show(ui, |ui| self.sidebar(ui));
-        egui::CentralPanel::default().frame(page.inner_margin(Margin { left: 30, right: 30, top: 0, bottom: 0 })).show(ui, |ui| {
+        // The sidebar floats above the page.
+        let side = page.inner_margin(Margin { left: GAP as i8 + 10, right: 10, top: GAP as i8, bottom: GAP as i8 + 14 });
+        egui::Panel::left("side").exact_size(SIDE).resizable(false).show_separator_line(false).frame(side).show(ui, |ui| {
             let r = ui.max_rect();
-            ui.painter().vline(r.left() - 30.0, r.y_range(), Stroke::new(1.0, l.line));
+            glass(ui, Rect::from_min_max(r.min - vec2(10.0, 0.0), r.max + vec2(10.0, 14.0)), 18.0, l.side, l.edge, 7.0);
+            self.sidebar(ui);
+        });
+        egui::CentralPanel::default().frame(page.inner_margin(Margin { left: 28, right: 30, top: 0, bottom: 0 })).show(ui, |ui| {
             ui.add_space(TOP + 4.0);
             self.header(ui);
             ui.add_space(22.0);

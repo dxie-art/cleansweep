@@ -10,6 +10,8 @@
 	<string>Cleansweep</string>
 	<key>CFBundleIconFile</key>
 	<string>icon</string>
+	<key>CFBundleIconName</key>
+	<string>Cleansweep</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

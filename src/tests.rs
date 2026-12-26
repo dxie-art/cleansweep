@@ -759,6 +759,28 @@ fn does_not_mistake_its_own_git_for_a_program() {
     assert_eq!((0..3).filter(|_| t.scan().iter().any(in_use)).count(), 0);
 }
 
+/// A button that moves under the pointer feels broken.
+#[test]
+fn buttons_keep_their_size_when_hovered_and_pressed() {
+    use eframe::egui::{Context, Event, PointerButton, Pos2, RawInput};
+    let ctx = Context::default();
+    crate::look::theme(&ctx);
+    let size = |events: Vec<Event>| {
+        let mut rect = None;
+        ctx.run_ui(RawInput { events, ..Default::default() }, |ui| rect = Some(crate::look::button(ui, "Move to Trash", true, 72.0, true).rect)).textures_delta.clear();
+        rect.unwrap()
+    };
+    let (_, still) = (size(vec![]), size(vec![]));
+    let pos = still.center();
+    let press = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    size(vec![Event::PointerMoved(pos)]);
+    assert_eq!(size(vec![]), still, "hovered");
+    size(vec![press(true)]);
+    assert_eq!(size(vec![]), still, "pressed");
+    size(vec![press(false), Event::PointerMoved(Pos2::ZERO)]);
+    assert_eq!(size(vec![]), still, "left");
+}
+
 /// Nothing in the app deletes for good, except the samples it made itself.
 #[test]
 fn only_the_samples_are_ever_deleted() {

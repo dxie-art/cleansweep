@@ -20,7 +20,7 @@ jobs:
       - run: cargo test --locked
       - run: bash package/build-mac.sh
       # As one file, because loose ones lose the right to run.
-      - run: tar -czf app.tar.gz package/sign-mac.sh package/mac.entitlements out/Cleansweep.app
+      - run: tar -czf app.tar.gz package/sign-mac.sh package/mac.entitlements out/Cleansweep.app out/disk
       - uses: actions/upload-artifact@v4
         with: { name: app, path: app.tar.gz, retention-days: 1 }
   windows:

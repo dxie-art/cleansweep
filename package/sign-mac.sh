@@ -25,7 +25,9 @@ codesign --force --options runtime $time --entitlements package/mac.entitlements
 codesign --verify --strict --verbose=2 $app
 ditto -c -k --keepParent $app out/app.zip; checked out/app.zip $app; rm out/app.zip
 
-mkdir out/disk; ditto $app out/disk/Cleansweep.app; ln -s /Applications out/disk/Applications
-hdiutil create -quiet -volname Cleansweep -srcfolder out/disk -format ULFO -ov $dmg; rm -r out/disk
+# An image that can still be changed, to give the disk its icon, and then one that cannot.
+ditto $app out/disk/Cleansweep.app; hdiutil create -quiet -volname Cleansweep -srcfolder out/disk -fs HFS+ -format UDRW -ov out/draft.dmg
+at=$(mktemp -d); hdiutil attach -quiet -nobrowse -noautoopen -mountpoint "$at" out/draft.dmg; xcrun SetFile -a C "$at"; rm -rf "$at/.fseventsd"; hdiutil detach -quiet "$at"
+hdiutil convert -quiet out/draft.dmg -format ULFO -ov -o $dmg; rm -r out/draft.dmg out/disk
 codesign --force $time --sign "$identity" $dmg
 checked $dmg $dmg

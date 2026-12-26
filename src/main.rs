@@ -17,6 +17,21 @@ mod trash;
 use eframe::egui;
 use std::path::Path;
 
+/// Gives the window an empty toolbar. With one, a Mac rounds the window more, and sets its three buttons further in, so
+/// that they lie on the sidebar.
+#[cfg(target_os = "macos")]
+fn settle(cc: &eframe::CreationContext) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let (Ok(handle), Some(main)) = (cc.window_handle(), objc2::MainThreadMarker::new()) else { return };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
+    // The window lives for as long as the app, and this runs on its thread.
+    let view: &objc2_app_kit::NSView = unsafe { handle.ns_view.cast().as_ref() };
+    if let Some(window) = view.window() {
+        window.setToolbar(Some(&objc2_app_kit::NSToolbar::new(main)));
+        window.setToolbarStyle(objc2_app_kit::NSWindowToolbarStyle::Unified);
+    }
+}
+
 fn main() -> eframe::Result {
     let arg = std::env::args_os().nth(1);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../icon.png")).unwrap_or_default();
@@ -29,6 +44,8 @@ fn main() -> eframe::Result {
         eframe::NativeOptions { viewport, ..Default::default() },
         Box::new(|cc| {
             look::theme(&cc.egui_ctx);
+            #[cfg(target_os = "macos")]
+            settle(cc);
             let mut app = app::App::new(cc.egui_ctx.load_texture("icon", picture, egui::TextureOptions::LINEAR));
             match arg {
                 Some(a) if a == "--demo" => app.open_sample(),
