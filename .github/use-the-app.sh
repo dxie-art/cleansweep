@@ -28,8 +28,13 @@ echo "CONTROL an ordinary app reading the Trash: $(cat /tmp/control.txt 2>/dev/n
 
 xcrun simctl shutdown all
 id=$(xcrun simctl create Old "$(xcrun simctl list devicetypes | grep -m1 -oE 'com.apple.*iPhone-17[^)]*')" 2>/dev/null)
-sudo pkill -9 -f CoreSimulatorService; sleep 1
-plutil -replace runtime -string com.apple.CoreSimulator.SimRuntime.iOS-17-0 ~/Library/Developer/CoreSimulator/Devices/$id/device.plist
+# The service writes this file too, so it may take more than one try until Xcode itself calls the simulator unavailable.
+old=0; for try in 1 2 3 4 5; do
+  sudo pkill -9 -f CoreSimulatorService; sleep 1
+  plutil -replace runtime -string com.apple.CoreSimulator.SimRuntime.iOS-17-0 ~/Library/Developer/CoreSimulator/Devices/$id/device.plist
+  old=$(xcrun simctl list devices unavailable | grep -c "(unavailable"); [ "$old" -gt 0 ] && break
+done
+echo "SIMULATORS that Xcode calls unavailable: $old, after $try tries, made as '$id'"; [ "$old" -gt 0 ] || bad="$bad simulator-setup"
 
 rm -rf ~/Library/Application\ Support/Cleansweep
 open out/Cleansweep.app; sleep 5; picture first_run
@@ -43,7 +48,7 @@ ui press "Put back"; state "put back"; two=$(prints)
 echo "FINGERPRINT of every file, before $one and after moving and putting back $two: $([ "$one" = "$two" ] && echo the same || echo DIFFERENT)"; [ "$one" = "$two" ] || bad="$bad fingerprint"
 ui press "bot, *"; ui press "Move to Trash"; picture running; ui press "Move to Trash" lowest; sleep 2; picture refused
 [ -d ~/Developer/bot/target ] || bad="$bad bot"; echo "bot, while it runs: [$(ls ~/Developer/bot | tr '\n' ' ')]"; ui press "Put back"; ui press "Done"; kill $bot
-ui press "Old simulators*"; picture simulators
+ui press "Old simulators*" | tee /tmp/pressed; grep -q "^pressing" /tmp/pressed || bad="$bad simulators"; picture simulators
 cp /bin/sleep /tmp/Xcode; codesign --force --sign - /tmp/Xcode; /tmp/Xcode 60 & sleep 1; echo "Xcode stands in as process: $(pgrep -x 'Xcode|xcodebuild')"
 ui press "All builds*"; ui press "Untouched for 1 month"; picture menu; ui press "Any age"; ui press "Move to Trash"
 ui press "Move to Trash" lowest; sleep 2; picture xcode_open; state "with Xcode open"; echo "DerivedData has [$(ls ~/Library/Developer/Xcode/DerivedData | tr '\n' ' ')]"
