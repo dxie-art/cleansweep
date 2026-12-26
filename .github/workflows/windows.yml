@@ -3,7 +3,7 @@ name: Windows safety
 on:
   push:
     branches: [main]
-    paths: [src/**, Cargo.*, .cargo/**, .github/real-projects.sh, .github/use-the-app.ps1, .github/workflows/windows.yml]
+    paths: [src/**, Cargo.*, build.rs, icon.ico, .cargo/**, .github/real-projects.sh, .github/use-the-app.ps1, .github/workflows/windows.yml]
   workflow_dispatch:
 permissions:
   contents: read

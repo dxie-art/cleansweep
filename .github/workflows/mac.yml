@@ -3,14 +3,14 @@ name: Mac app
 on:
   push:
     branches: [main]
-    paths: [src/**, Cargo.*, .github/real-projects.sh, .github/use-the-app.sh, .github/ui.swift, .github/workflows/mac.yml]
+    paths: [src/**, Cargo.*, package/**, .github/real-projects.sh, .github/use-the-app.sh, .github/ui.swift, .github/workflows/mac.yml]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   mac:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       # Keeps the compiled libraries from the last run, which saves most of the minutes.
@@ -29,28 +29,9 @@ jobs:
           cat /tmp/[01].txt | grep -vE "^$|^running|^\.$"; [ ! -e /tmp/bad ]
       - name: Package
         if: always()
-        run: |
-          cargo build --release --locked
-          app=out/Cleansweep.app/Contents
-          mkdir -p "$app/MacOS" "$app/Resources"
-          cp target/release/cleansweep "$app/MacOS/"
-          cp icon.icns "$app/Resources/"
-          plutil -create xml1 "$app/Info.plist"
-          add() { plutil -insert "$1" "$2" "$3" "$app/Info.plist"; }
-          add CFBundleExecutable -string cleansweep
-          add CFBundleIdentifier -string art.dxie.cleansweep
-          add CFBundleName -string Cleansweep
-          add CFBundleIconFile -string icon
-          add CFBundleShortVersionString -string 0.2.0
-          add CFBundleVersion -string 1
-          add CFBundlePackageType -string APPL
-          add LSMinimumSystemVersion -string 11.0
-          add NSHighResolutionCapable -bool true
-          add NSAppleEventsUsageDescription -string "Cleansweep asks Finder to take a folder back out of the Trash."
-          codesign --force --sign - out/Cleansweep.app
-          ditto -c -k --keepParent out/Cleansweep.app out/Cleansweep.zip
+        run: bash package/build-mac.sh && bash package/sign-mac.sh -
       - uses: actions/upload-artifact@v4
-        with: { name: Cleansweep, path: out/Cleansweep.zip, retention-days: 30 }
+        with: { name: Cleansweep, path: out/Cleansweep.dmg, retention-days: 30 }
       - name: Use the app
         if: always()
         run: bash .github/use-the-app.sh

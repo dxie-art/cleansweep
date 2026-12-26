@@ -18,6 +18,9 @@ eframe = { version = "0.38", default-features = false, features = ["glow"] }
 trash = "=5.4.2" # moves to the Recycle Bin or refuses, never deletes: read its windows.rs before changing this
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
+# The icon and the name that Windows shows. Needed only to build there.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 [profile.dev]
 debug = 0
 [profile.release]

@@ -1,0 +1,119 @@
+# One button makes a release: Actions, Release, Run workflow. It builds and tests the programs, signs the one for
+# the Mac, tries it on two Macs, and leaves a draft. Nobody sees it before a person presses Publish.
+# RELEASING.md says how.
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      rehearsal:
+        description: Rehearsal, with a throwaway signature and no draft
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - run: bash package/build-mac.sh
+      # As one file, because loose ones lose the right to run.
+      - run: tar -czf app.tar.gz package/sign-mac.sh package/mac.entitlements out/Cleansweep.app
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: app.tar.gz, retention-days: 1 }
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - run: cargo build --release --locked; mv target/release/cleansweep.exe Cleansweep.exe; (Get-Item Cleansweep.exe).VersionInfo | Format-List ProductName, FileDescription, ProductVersion
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: Cleansweep.exe }
+  linux:
+    runs-on: ubuntu-22.04 # An old one, so that the program also runs on systems of that age.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libxkbcommon-dev libwayland-dev >/dev/null
+      - run: cargo test --locked && cargo build --release --locked
+      - run: python3 package/licenses.py > Licenses.txt && tar -czf Cleansweep-Linux.tar.gz Licenses.txt -C target/release cleansweep
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: "Cleansweep-Linux.tar.gz\nLicenses.txt" }
+
+  # Only this job sees the certificate and the key, and it builds nothing: code from elsewhere never runs beside them.
+  sign:
+    needs: mac
+    runs-on: macos-latest
+    timeout-minutes: 90
+    environment: ${{ !inputs.rehearsal && 'release' || '' }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: app }
+      - name: Certificate
+        env:
+          CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
+          PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          REHEARSAL: ${{ inputs.rehearsal }}
+        run: |
+          cd "$RUNNER_TEMP"; kind="Developer ID Application"
+          if [ "$REHEARSAL" = true ]; then
+            PASSWORD=rehearsal kind=Rehearsal
+            printf '[req]\ndistinguished_name=n\nx509_extensions=e\nprompt=no\n[n]\nCN=Rehearsal\n[e]\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n' > c.txt
+            /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 1 -config c.txt -keyout key.pem -out cert.pem 2>/dev/null
+            CERTIFICATE=$(/usr/bin/openssl pkcs12 -export -inkey key.pem -in cert.pem -passout pass:rehearsal | base64)
+            sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain cert.pem
+          fi
+          [ -n "$CERTIFICATE" ] || { echo "::error::There is no certificate yet. RELEASING.md says how to add it."; exit 1; }
+          pass=$(uuidgen); k=$PWD/signing.keychain-db
+          security create-keychain -p "$pass" "$k"; security set-keychain-settings -lut 7200 "$k"; security unlock-keychain -p "$pass" "$k"
+          echo "$CERTIFICATE" | base64 -D > c.p12; security import c.p12 -P "$PASSWORD" -k "$k" -T /usr/bin/codesign; rm c.p12
+          curl -fsSO https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer && security import DeveloperIDG2CA.cer -k "$k" || true
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$k" >/dev/null
+          security list-keychains -d user -s "$k" login.keychain-db
+          id=$(security find-identity -v -p codesigning "$k" | grep "$kind" | grep -oE '[0-9A-F]{40}' | head -1)
+          [ -n "$id" ] || { echo "::error::The certificate is not a valid one of the kind $kind."; security find-identity -p codesigning "$k"; exit 1; }
+          echo "IDENTITY=$id" >> "$GITHUB_ENV"
+      - name: Sign
+        env:
+          APPLE_KEY: ${{ !inputs.rehearsal && secrets.APPLE_KEY || '' }}
+          APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
+          APPLE_ISSUER_ID: ${{ secrets.APPLE_ISSUER_ID }}
+          REHEARSAL: ${{ inputs.rehearsal }}
+        run: |
+          [ "$REHEARSAL" = true ] || [ -n "$APPLE_KEY" ] || { echo "::error::There is no key for Apple's check yet. RELEASING.md says how to add it."; exit 1; }
+          tar -xzf app.tar.gz && bash package/sign-mac.sh "$IDENTITY"
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: out/Cleansweep.dmg }
+
+  # As someone who downloads it: on the newest Mac, and on one with an Intel processor.
+  try:
+    needs: sign
+    strategy:
+      fail-fast: false
+      matrix: { os: [macos-26, macos-15-intel] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: mac }
+      - run: bash package/try-mac.sh Cleansweep.dmg ${{ !inputs.rehearsal && 'signed' || 'rehearsal' }}
+
+  draft:
+    needs: [try, windows, linux]
+    if: ${{ !inputs.rehearsal }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: files, pattern: "[mwl]*", merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "Cleansweep $version" --notes-file package/notes.md files/*
