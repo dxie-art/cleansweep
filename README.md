@@ -11,17 +11,24 @@ Building software fills your disk with folders you can build again: `node_module
 
 ## Use
 
-Choose the folder that holds your projects. Cleansweep selects every build folder whose project has not changed for a month, and shows how much space that is. Change the time, tick or untick folders, and press **Move to Trash**. **Put back** undoes it.
+Choose the folder that holds your projects. Cleansweep lists the build folders in it, selects those that nobody has touched for a month and that are safe to make again, and shows how much space that is. Change the time, tick or untick folders, and press **Move to Trash**. **Put back** undoes it.
 
 The sidebar narrows the list to one kind. The number and the button are then about that kind only.
 
 It remembers the folder and scans it again the next time.
 
+## Get it
+
+There is no download yet, so build it yourself. You need [Rust](https://rustup.rs), and Git to see which projects are yours.
+
 ```
-cargo run --release            # opens the last folder
-cargo run --release -- ~/code  # opens this folder
-cargo run --release -- --demo  # sample projects in a temp folder
+git clone https://github.com/dxie-art/cleansweep
+cd cleansweep
+cargo run --release -- --demo  # look around with sample projects in a temp folder
+cargo run --release            # your own projects
 ```
+
+It runs on macOS, Windows 10 or later, and Linux, where the window needs `libxkbcommon-x11`.
 
 ## What it finds
 
@@ -89,7 +96,6 @@ Links are never followed. There is no network access. The only thing saved is th
 - Age is the last change to the project's own files or the last build, whichever is newer. `.git` and `.claude` do not count. A fresh clone looks new.
 - Sizes are estimates. Files that pnpm shares between projects are counted once and stay on disk while another folder uses them. This works on macOS and Linux.
 - Inside a tool's own subfolders, two of your files can still pass for the tool's: one that lands there within a minute of a build, and one of the kind the tool writes there itself, such as a script among a website's scripts.
-- Windows 10 or later. The Mac app is for Apple silicon.
 
 ## Tests
 
