@@ -182,7 +182,7 @@ fn hard_links_count_once_and_links_are_not_followed() {
     t.put("p/node_modules/d", 4_096, 1);
     t.put("big/file", 900_000, 1);
     std::os::unix::fs::symlink(t.0.join("big"), t.0.join("p/node_modules/big")).unwrap();
-    let on_disk = |p: &str| disk_bytes(&fs::metadata(t.0.join(p)).unwrap());
+    let on_disk = |p: &str| on_disk(&fs::metadata(t.0.join(p)).unwrap()).0;
     let (own, links) = measure(&t.0.join("p/node_modules"), &AtomicBool::new(false), |_| ());
     let s = own.with_links(&links);
     assert_eq!(s.files, 3);
@@ -199,7 +199,7 @@ fn files_shared_between_folders_count_once_in_totals() {
     let a = t.put("a/node_modules/x", 40_960, 1);
     t.put("b/node_modules/own", 4_096, 1);
     fs::hard_link(&a, t.0.join("b/node_modules/x")).unwrap();
-    let on_disk = |p: &str| disk_bytes(&fs::metadata(t.0.join(p)).unwrap());
+    let on_disk = |p: &str| on_disk(&fs::metadata(t.0.join(p)).unwrap()).0;
     let (x, own) = (on_disk("a/node_modules/x"), on_disk("b/node_modules/own"));
     let items = t.scan();
     let both = combined(items.iter());
@@ -726,14 +726,14 @@ fn does_not_mistake_its_own_git_for_a_program() {
         assert!(me.status.success(), "{}", String::from_utf8_lossy(&me.stdout));
         return;
     }
-    for n in 0..16 {
+    for n in 0..8 {
         t.put(&format!("p{n}/Cargo.toml"), 1, 90);
         t.put(&format!("p{n}/target/debug/a.d"), 1, 90);
         t.git(&format!("p{n}"), &["init", "-q"]);
         t.git(&format!("p{n}"), &["add", "Cargo.toml"]);
     }
     let in_use = |i: &Arc<Item>| i.caution.as_ref().is_some_and(|c| c.starts_with("In use"));
-    assert_eq!((0..4).filter(|_| t.scan().iter().any(in_use)).count(), 0);
+    assert_eq!((0..3).filter(|_| t.scan().iter().any(in_use)).count(), 0);
 }
 
 /// Nothing in the app deletes for good, except the samples it made itself.

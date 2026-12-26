@@ -1,6 +1,8 @@
+//! Made-up projects to try the app with.
+
+use crate::safe::git;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 /// A sample tree in the system temp folder, removed again when dropped.
@@ -9,17 +11,18 @@ pub struct Demo {
     pub root: PathBuf,
 }
 
-fn put(p: &Path, kb: usize, days: u64) {
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, vec![b'x'; kb * 1024]).unwrap();
-    let t = SystemTime::now() - Duration::from_secs(days * 86_400 + 60);
-    File::options().write(true).open(p).and_then(|f| f.set_modified(t)).unwrap();
+/// Writes a file that was last changed so many days ago.
+fn write(p: &Path, content: impl AsRef<[u8]>, days: u64) -> std::io::Result<()> {
+    fs::create_dir_all(p.parent().unwrap_or(p))?;
+    fs::write(p, content)?;
+    File::options().write(true).open(p)?.set_modified(SystemTime::now() - Duration::from_secs(days * 86_400 + 60))
 }
 
 impl Demo {
     pub fn create() -> std::io::Result<Demo> {
         let base = fs::canonicalize(std::env::temp_dir())?.join(format!("cleansweep-sample-{}", std::process::id()));
         let root = base.join("code");
+        let put = |p: &Path, kb: usize, days: u64| write(p, vec![b'x'; kb * 1024], days);
         // It is deleted on exit, so it must be new: this fails if anything is there.
         fs::create_dir(&base)?;
         fs::create_dir(base.join("bin"))?;
@@ -42,8 +45,8 @@ impl Demo {
         ];
         for (project, marker, source, output, kb, days) in projects {
             let p = root.join(project);
-            put(&p.join(marker), 1, days);
-            put(&p.join(source), 2, days);
+            put(&p.join(marker), 1, days)?;
+            put(&p.join(source), 2, days)?;
             for n in 0..kb / 100 {
                 // Where the real tools put theirs.
                 let part = match output {
@@ -56,43 +59,36 @@ impl Demo {
                     _ if marker == "pom.xml" => format!("classes/Part{n}.class"),
                     _ => format!("debug/deps/part-{n}.rlib"),
                 };
-                put(&p.join(output).join(part), 100, days);
+                put(&p.join(output).join(part), 100, days)?;
             }
             if output.contains("venv") {
-                put(&p.join(output).join("pyvenv.cfg"), 1, days);
+                put(&p.join(output).join("pyvenv.cfg"), 1, days)?;
             }
         }
         for (project, days) in [("shop/storefront", 214), ("shop/admin", 3), ("archive/2023-landing", 902)] {
-            put(&root.join(project).join("node_modules/.package-lock.json"), 1, days);
+            put(&root.join(project).join("node_modules/.package-lock.json"), 1, days)?;
         }
-        let lock = root.join("shop/storefront/package-lock.json");
-        fs::write(&lock, (0..100).map(|n| format!("\"node_modules/part-{n}\"\n")).collect::<String>())?;
-        File::options().write(true).open(&lock)?.set_modified(SystemTime::now() - Duration::from_secs(214 * 86_400 + 60))?;
-        put(&root.join("photos/build/keep-me.txt"), 1, 30);
+        write(&root.join("shop/storefront/package-lock.json"), (0..100).map(|n| format!("\"node_modules/part-{n}\"\n")).collect::<String>(), 214)?;
+        put(&root.join("photos/build/keep-me.txt"), 1, 30)?;
         // Xcode's data for a project that no longer exists, and a folder that Git tracks.
         let gone = root.join("DerivedData/Fieldbook-gktsubpvcubigcaapqxtftgxkdby");
-        put(&gone.join("Build/Products/app.bin"), 8300, 12);
-        fs::write(gone.join("info.plist"), "<plist><dict><key>WorkspacePath</key><string>/no/such/Fieldbook.xcodeproj</string></dict></plist>")?;
+        put(&gone.join("Build/Products/app.bin"), 8300, 12)?;
+        write(&gone.join("info.plist"), "<plist><dict><key>WorkspacePath</key><string>/no/such/Fieldbook.xcodeproj</string></dict></plist>", 0)?;
         let tracked = root.join("archive/print-shop");
-        put(&tracked.join("package.json"), 1, 700);
-        put(&tracked.join("node_modules/part.bin"), 1200, 700);
+        put(&tracked.join("package.json"), 1, 700)?;
+        put(&tracked.join("node_modules/part.bin"), 1200, 700)?;
         for args in [&["init", "-q"][..], &["add", "-f", "-A"]] {
-            let _ = Command::new("git").arg("-C").arg(&tracked).args(args).output();
+            git(&tracked, args);
         }
-        put(&root.join("ml/price-model/uv.lock"), 1, 365);
-        let mut names: Vec<(&str, u64)> = projects.iter().map(|p| (p.0, p.5)).collect();
+        put(&root.join("ml/price-model/uv.lock"), 1, 365)?;
+        let mut names: Vec<(&str, u64)> = projects.iter().map(|p| (p.0, p.5)).filter(|p| p.0 != "ml/scratch").collect();
         names.dedup();
-        for (project, days) in names.into_iter().filter(|p| p.0 != "ml/scratch") {
+        for (project, days) in names {
             let p = root.join(project);
-            put(&p.join(".gitignore"), 1, days);
-            fs::write(p.join(".gitignore"), "node_modules\n.next\ntarget\n.venv\nbuild\n.gradle\nbin\nobj\n")?;
-            let run = |args: &[&str]| {
-                let _ = Command::new("git").arg("-C").arg(&p).args(["-c", "user.name=Sample", "-c", "user.email=sample@example.invalid", "-c", "commit.gpgsign=false"]).args(args).output();
-            };
-            run(&["init", "-q"]);
-            run(&["add", "-A"]);
-            run(&["commit", "-q", "-m", "Sample"]);
-            File::options().write(true).open(p.join(".gitignore"))?.set_modified(SystemTime::now() - Duration::from_secs(days * 86_400 + 60))?;
+            write(&p.join(".gitignore"), "node_modules\n.next\ntarget\n.venv\nbuild\n.gradle\nbin\nobj\n", days)?;
+            for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-q", "-m", "Sample"]] {
+                git(&p, &[&["-c", "user.name=Sample", "-c", "user.email=sample@example.invalid", "-c", "commit.gpgsign=false"], args].concat());
+            }
         }
         Ok(Demo { base, root })
     }

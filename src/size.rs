@@ -61,24 +61,15 @@ impl Size {
     }
 }
 
+/// What a file takes on the disk. If it has several names, also its device and inode, and how many (unix only).
 #[cfg(unix)]
-pub fn disk_bytes(m: &fs::Metadata) -> u64 {
+pub fn on_disk(m: &fs::Metadata) -> (u64, Option<((u64, u64), u64)>) {
     use std::os::unix::fs::MetadataExt;
-    m.blocks() * 512
+    (m.blocks() * 512, (m.nlink() > 1).then(|| ((m.dev(), m.ino()), m.nlink())))
 }
 #[cfg(not(unix))]
-pub fn disk_bytes(m: &fs::Metadata) -> u64 {
-    m.len()
-}
-
-#[cfg(unix)]
-pub fn hard_link_id(m: &fs::Metadata) -> Option<((u64, u64), u64)> {
-    use std::os::unix::fs::MetadataExt;
-    (m.nlink() > 1).then(|| ((m.dev(), m.ino()), m.nlink()))
-}
-#[cfg(not(unix))]
-pub fn hard_link_id(_: &fs::Metadata) -> Option<((u64, u64), u64)> {
-    None
+pub fn on_disk(m: &fs::Metadata) -> (u64, Option<((u64, u64), u64)>) {
+    (m.len(), None)
 }
 
 /// A file in a build folder. Names are in lower case.
@@ -112,10 +103,10 @@ pub fn measure(dir: &Path, cancel: &AtomicBool, mut see: impl FnMut(File)) -> (S
             } else if meta.is_file() {
                 size.holds_release |= is_release(&name);
                 size.holds_data |= is_data(&name);
-                match hard_link_id(&meta) {
-                    Some((id, names)) => linked.entry(id).or_insert(Linked { bytes: disk_bytes(&meta), names, seen: 0 }).seen += 1,
-                    None => {
-                        size.bytes += disk_bytes(&meta);
+                match on_disk(&meta) {
+                    (bytes, Some((id, names))) => linked.entry(id).or_insert(Linked { bytes, names, seen: 0 }).seen += 1,
+                    (bytes, None) => {
+                        size.bytes += bytes;
                         size.files += 1;
                     }
                 }

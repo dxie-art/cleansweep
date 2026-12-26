@@ -39,18 +39,20 @@ fn answer<T>(from: &Option<Receiver<T>>) -> Option<T> {
 }
 
 /// What the sidebar shows on the right.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum View {
+    #[default]
     All,
     Only(Kind),
     LeftAlone,
     Simulators,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum Order {
     Name,
     Age,
+    #[default]
     Size,
 }
 
@@ -67,6 +69,7 @@ struct Outcome {
     finished: bool,
 }
 
+#[derive(Default)]
 pub struct App {
     root: Option<PathBuf>,
     sample: Option<demo::Demo>,
@@ -91,7 +94,7 @@ pub struct App {
     view: View,
     order: Order,
     ascending: bool,
-    icon: egui::TextureHandle,
+    icon: Option<egui::TextureHandle>,
     pub problem: Option<String>,
     simulators: Option<Receiver<Option<(usize, u64)>>>,
     old_simulators: Option<(usize, u64)>,
@@ -100,33 +103,7 @@ pub struct App {
 
 impl App {
     pub fn new(icon: egui::TextureHandle) -> App {
-        App {
-            root: None,
-            sample: None,
-            home: home(),
-            items: vec![],
-            picked: HashSet::new(),
-            total: Default::default(),
-            progress: Arc::default(),
-            scan: None,
-            stopped_early: false,
-            moving: None,
-            moving_total: (0, 0),
-            outcome: Outcome::default(),
-            confirm: false,
-            xcode_open: false,
-            way_back: None,
-            rehearsal: None,
-            min_days: AGES[0].0,
-            view: View::All,
-            order: Order::Size,
-            ascending: false,
-            icon,
-            problem: None,
-            simulators: None,
-            old_simulators: None,
-            copied: None,
-        }
+        App { home: home(), icon: Some(icon), min_days: AGES[0].0, ..App::default() }
     }
 
     pub fn open_sample(&mut self) {
@@ -338,7 +315,9 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.set_max_width(320.0);
             ui.spacing_mut().item_spacing.y = 8.0;
-            ui.image((self.icon.id(), vec2(72.0, 72.0)));
+            if let Some(icon) = &self.icon {
+                ui.image((icon.id(), vec2(72.0, 72.0)));
+            }
             ui.add_space(6.0);
             ui.label(text("Where are your projects?", semibold(26.0), l.ink));
             ui.label(text(format!("Cleansweep finds the build folders in them and moves the old ones to the {BIN}."), regular(15.0), l.soft).line_height(Some(22.0)));
