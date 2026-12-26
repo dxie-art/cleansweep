@@ -11,11 +11,17 @@ With **Rehearsal** ticked, everything is built and tried with a throwaway signat
 Apple must know who made the app, or a Mac refuses to open it. This needs a paid Apple Developer account.
 The certificate carries the name on that account, and anyone who has the app can read it.
 
-**The certificate.** In Xcode: Settings, Accounts, your team, Manage Certificates, **+**, **Developer ID Application**.
-Only the account's holder can do this. Then right-click it, Export Certificate, and choose a password.
+**The certificate.** Only the account's holder can make it. Not in Xcode, which may call the holder "Admin" and refuse:
+
+1. In Keychain Access: menu Keychain Access, Certificate Assistant, **Request a Certificate From a Certificate
+   Authority**. Enter your email address, choose **Saved to disk**, and save the file.
+2. On [developer.apple.com](https://developer.apple.com/account/resources/certificates/add): choose **Developer ID
+   Application**, then **G2 Sub-CA** if it asks, give it that file, and download the certificate.
+3. Double-click the certificate. In Keychain Access, under **login** and **My Certificates**, right-click
+   **Developer ID Application**, choose **Export**, and set a password. That is `Certificates.p12`.
 
 **The key** for Apple's check for malware. In App Store Connect: Users and Access, Integrations, Team Keys, **+**, with
-the access **Developer**. Download the `.p8` file. Apple offers it only once.
+the access **Developer**. The first time, the holder has to press **Request Access** there. Download the `.p8` file. Apple offers it only once.
 
 **Give both to GitHub**, in the repository's Settings, Environments, **New environment**, named `release`. Tick
 **Required reviewers** and add yourself, so that nothing can use them without you. Then add five environment secrets:
