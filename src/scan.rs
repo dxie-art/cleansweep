@@ -73,6 +73,7 @@ impl Doubts<'_> {
         }
     }
 }
+
 /// The newest change, and the names of the files in lower case.
 type Sources = (Option<SystemTime>, HashSet<String>);
 
@@ -224,11 +225,12 @@ impl Scan {
         let (size, by_hand) = (own.with_links(&links), judge.verdict());
         // Used is used, whether the project changed or only what it built.
         let changed = (*changed).max(size.newest);
+        // Before the first question to Git, so that this does not find the app's own.
+        let home = self.home.as_deref();
+        let uses = self.uses.get_or_init(|| Uses::now(home));
         let git = ask_git(&path, found.kind);
         let locked = must_stay(found.kind, &path, &size).or(git.err());
         if !self.stopped() {
-            let home = self.home.as_deref();
-            let uses = self.uses.get_or_init(|| Uses::now(home));
             let caution = git.ok().filter(|_| locked.is_none()).and_then(|git| Doubts { found: &found, path: &path, size, git, uses, home, by_hand }.worst());
             let of = if found.kind == Kind::Xcode { workspace(&found.marker) } else { None };
             // Only in Xcode's shared place: beside the project, a different path means the project was moved.

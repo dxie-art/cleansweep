@@ -710,6 +710,32 @@ fn notices_programs_that_really_run() {
     assert_eq!((in_a.as_deref(), in_b), (Some("sleep"), None));
 }
 
+/// The search runs Git in many projects at once. That must not look like someone's program. Runs itself once more
+/// with a slower Git, because the usual one is gone before anybody sees it.
+#[cfg(unix)]
+#[test]
+fn does_not_mistake_its_own_git_for_a_program() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tree::new(if std::env::var_os("SLOW_GIT").is_some() { "own-slow" } else { "own" });
+    if std::env::var_os("SLOW_GIT").is_none() {
+        let slow = t.put("slow/git", 1, 1);
+        fs::write(&slow, "#!/bin/sh\ncd \"$2\" && sleep 0.0$(($$ % 9 + 1))\nPATH=${PATH#*:} exec git \"$@\"\n").unwrap();
+        fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", t.0.join("slow").display(), std::env::var("PATH").unwrap());
+        let me = Command::new(std::env::current_exe().unwrap()).arg("does_not_mistake").env("SLOW_GIT", "1").env("PATH", path).output().unwrap();
+        assert!(me.status.success(), "{}", String::from_utf8_lossy(&me.stdout));
+        return;
+    }
+    for n in 0..16 {
+        t.put(&format!("p{n}/Cargo.toml"), 1, 90);
+        t.put(&format!("p{n}/target/debug/a.d"), 1, 90);
+        t.git(&format!("p{n}"), &["init", "-q"]);
+        t.git(&format!("p{n}"), &["add", "Cargo.toml"]);
+    }
+    let in_use = |i: &Arc<Item>| i.caution.as_ref().is_some_and(|c| c.starts_with("In use"));
+    assert_eq!((0..4).filter(|_| t.scan().iter().any(in_use)).count(), 0);
+}
+
 /// Nothing in the app deletes for good, except the samples it made itself.
 #[test]
 fn only_the_samples_are_ever_deleted() {

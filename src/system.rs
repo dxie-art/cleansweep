@@ -93,6 +93,18 @@ pub fn old_simulators(home: Option<&Path>) -> Option<(usize, u64)> {
     (!ids.is_empty()).then_some((ids.len(), bytes))
 }
 
+/// Shows the Trash in Finder, Explorer or whatever shows files here.
+pub fn open_bin() {
+    let (program, place) = if cfg!(target_os = "macos") {
+        ("open", home().map_or_else(|| "/".into(), |h| h.join(".Trash").into_os_string()))
+    } else if cfg!(windows) {
+        ("explorer", "shell:RecycleBinFolder".into())
+    } else {
+        ("xdg-open", "trash:///".into())
+    };
+    let _ = Command::new(program).arg(place).spawn();
+}
+
 pub fn plain(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
     match s.strip_prefix(r"\\?\") {
