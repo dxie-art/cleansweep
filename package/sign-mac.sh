@@ -19,7 +19,8 @@ checked() { # <file to send> <file that gets the ticket>
   rm -f "$key"; xcrun stapler staple "$2"
 }
 
-# The entitlement lets the app ask Finder for help. Without it, macOS refuses a signed app without asking anybody.
+# The entitlement is what Apple asks for before a signed app may ask Finder for help. GitHub's Macs do not insist on
+# it, but others are said to refuse without a question.
 codesign --force --options runtime $time --entitlements package/mac.entitlements --sign "$identity" $app
 codesign --verify --strict --verbose=2 $app
 ditto -c -k --keepParent $app out/app.zip; checked out/app.zip $app; rm out/app.zip
