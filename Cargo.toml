@@ -1,0 +1,27 @@
+[package]
+name = "cleansweep"
+version = "0.2.0"
+edition = "2021"
+description = "Find old build output and move it to the Trash or Recycle Bin"
+license = "MIT"
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "x11", "wayland"] }
+rfd = "0.18"
+rayon = "1"
+# DirectX is on every PC, also on those without a driver for OpenGL.
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30", default-features = false, features = ["dx12"] }
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow"] }
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+trash = "=5.4.2" # moves to the Recycle Bin or refuses, never deletes: read its windows.rs before changing this
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
+[profile.dev]
+debug = 0
+[profile.release]
+opt-level = "s"
+lto = false
+strip = true
+panic = "abort"

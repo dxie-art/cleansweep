@@ -1,0 +1,66 @@
+# Tests Cleansweep on a real PC, with the Recycle Bin in every state in which other programs delete for good.
+name: Windows safety
+on:
+  push:
+    branches: [main]
+    paths: [src/**, Cargo.*, .cargo/**, .github/real-projects.sh, .github/use-the-app.ps1, .github/workflows/windows.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      # Keeps the compiled libraries from the last run, which saves most of the minutes.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
+      - run: cargo test --locked
+      - name: Use the program
+        if: always()
+        run: |
+          cargo build --release --locked
+          ./.github/use-the-app.ps1
+      - name: The Recycle Bin as usual
+        run: |
+          foreach ($t in "bin_as_usual","moves_to_the_system_trash","program_running_from_it","very_long_paths","links_that_lead_outside","network_drive","a_scheduled_task") { cargo test --locked -q -- --ignored --nocapture $t; if ($LASTEXITCODE) { $bad = 1 } }
+          exit $bad
+      - name: Switched off, then too small
+        if: always()
+        run: |
+          $drive = (Get-Item $env:TEMP).PSDrive.Name
+          $id = (Get-Volume -DriveLetter $drive).UniqueId -replace '.*(\{.*\}).*','$1'
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\$id"
+          New-Item -Force $key | Out-Null
+          Set-ItemProperty $key NukeOnDelete 1 -Type DWord; Set-ItemProperty $key MaxCapacity 50000 -Type DWord
+          Write-Host "== Do not move files to the Recycle Bin, on $drive $id"; Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+          cargo test --locked -q -- --ignored --nocapture bin_switched_off; $a = $LASTEXITCODE
+          Set-ItemProperty $key NukeOnDelete 0 -Type DWord; Set-ItemProperty $key MaxCapacity 1 -Type DWord
+          Write-Host "== A Recycle Bin of 1 MB for a folder of 5 MB"
+          cargo test --locked -q -- --ignored --nocapture bin_switched_off; $b = $LASTEXITCODE
+          Set-ItemProperty $key MaxCapacity 50000 -Type DWord
+          $policy = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"; New-Item -Force $policy | Out-Null; Set-ItemProperty $policy NoRecycleFiles 1 -Type DWord
+          Write-Host "== The company policy that forbids the Recycle Bin"
+          cargo test --locked -q -- --ignored --nocapture bin_switched_off; $c = $LASTEXITCODE
+          ./.github/use-the-app.ps1 -Forbidden; $d = $LASTEXITCODE
+          Set-ItemProperty $policy NoRecycleFiles 0 -Type DWord
+          exit ($a + $b + $c + $d)
+      - name: Real output of real tools
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$TEMP/cleansweep-real" && ONLY="npm_ pip_ rust mvn_ gradle_ dotnet_" bash .github/real-projects.sh "$TEMP/cleansweep-real"; sleep 65
+          export REAL="$(cygpath -w "$TEMP/cleansweep-real")" EDIT=1 PLACES=15
+          for n in 0 1 2 3; do SHARE=$n/4 cargo test --locked -q -- --ignored --nocapture tells_real > $n.txt 2>&1 || touch bad & done; wait
+          cat [0-3].txt | grep -vE "^$|^running|^\.$"; [ ! -e bad ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: Cleansweep-Windows, path: target/release/cleansweep.exe, retention-days: 30 }

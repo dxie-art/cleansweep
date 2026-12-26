@@ -1,0 +1,31 @@
+# Real output of real tools, on Linux: nothing in it may look like someone's own work, and someone's work must.
+name: Real tools
+on:
+  push:
+    branches: [main]
+    paths: [src/**, Cargo.*, .github/real-projects.sh, .github/workflows/linux.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # Keeps the compiled libraries from the last run, which saves most of the minutes.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libxkbcommon-dev libwayland-dev >/dev/null; npm install -g --silent pnpm bun yarn; pip install -q uv
+      - name: Make real projects
+        run: mkdir /tmp/real && bash .github/real-projects.sh /tmp/real; date +%s > /tmp/made
+      - run: cargo test --locked
+      - name: Search them
+        run: |
+          sleep $(( 75 - $(date +%s) + $(cat /tmp/made) > 0 ? 75 - $(date +%s) + $(cat /tmp/made) : 0 ))
+          for n in 0 1 2 3; do REAL=/tmp/real SHARE=$n/4 EDIT=1 cargo test --locked -q -- --ignored --nocapture tells_real > /tmp/$n.txt 2>&1 || touch /tmp/bad & done; wait
+          cat /tmp/[0-3].txt | grep -vE "^$|^running|^\.$"; [ ! -e /tmp/bad ]
