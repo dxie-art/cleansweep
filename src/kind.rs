@@ -19,6 +19,10 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Kept by Xcode itself, so that there is no project of files around it.
+    pub fn of_xcode(self) -> bool {
+        matches!(self, Kind::Xcode | Kind::Device)
+    }
     pub fn label(self) -> &'static str {
         match self {
             Kind::Node => "Node packages",
@@ -63,6 +67,15 @@ pub const OUTPUT_NAMES: [&str; 15] = [
     ".gradle", "bin", "obj", ".dart_tool", ".build",
 ];
 
+/// What lies in a folder, without what cannot be read.
+pub fn entries(dir: &Path) -> impl Iterator<Item = fs::DirEntry> {
+    fs::read_dir(dir).into_iter().flatten().flatten()
+}
+
+pub fn ends_in(name: &str, endings: &[&str]) -> bool {
+    endings.iter().any(|e| name.ends_with(e))
+}
+
 pub fn is_real_file(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
 }
@@ -76,7 +89,7 @@ pub fn first_file(dir: &Path, names: &[&str]) -> Option<PathBuf> {
 }
 
 pub fn file_with_extension(dir: &Path, extensions: &[&str]) -> Option<PathBuf> {
-    fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| {
+    entries(dir).map(|e| e.path()).find(|p| {
         p.extension().and_then(|x| x.to_str()).is_some_and(|x| extensions.iter().any(|w| x.eq_ignore_ascii_case(w)))
             && is_real_file(p)
     })
@@ -99,7 +112,7 @@ pub fn is_xcode_data(dir: &Path) -> bool {
             all.all(|e| {
                 e.is_ok_and(|e| {
                     let name = e.file_name().to_string_lossy().into_owned();
-                    let project = [".xcodeproj", ".xcworkspace", ".playground", ".git", ".swiftpm"].iter().any(|x| name.ends_with(x));
+                    let project = ends_in(&name, &[".xcodeproj", ".xcworkspace", ".playground", ".git", ".swiftpm"]);
                     FILES.contains(&name.as_str()) || (e.file_type().is_ok_and(|t| t.is_dir()) && !project)
                 })
             })

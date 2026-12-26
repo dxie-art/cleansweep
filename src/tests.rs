@@ -1,12 +1,28 @@
-use crate::{kind::*, made, safe::*, scan::*, size::*, system::*, trash::*};
+use crate::{kind::*, made::Judge, safe::*, scan::*, size::*, system::*, trash::*};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
+
+/// What the search found.
+fn listed(rx: Receiver<Event>) -> Vec<Arc<Item>> {
+    rx.into_iter().filter_map(|e| if let Event::Found(i) = e { Some(i) } else { None }).collect()
+}
+/// The checks before a move that do not depend on what the search saw, for any folder.
+fn check(path: &Path, kind: Kind, root: &Path, places: &[PathBuf], home: Option<&Path>) -> Result<(), String> {
+    let found = Match { kind, project: path.to_path_buf(), marker: path.to_path_buf() };
+    let item = Item { path: path.to_path_buf(), found, size: Size::default(), own: Size::default(), links: Links::new(), changed: None, locked: None, caution: None, orphan: false, workspace: None };
+    check_before_move(&item, root, places, home, None)
+}
+fn by_hand(kind: Kind, dir: &Path, sources: &HashSet<String>) -> Option<String> {
+    let mut judge = Judge::new(kind, dir, sources);
+    measure(dir, &AtomicBool::new(false), |f| judge.see(f));
+    judge.verdict()
+}
 
 struct Tree(PathBuf);
 impl Tree {
@@ -24,23 +40,23 @@ impl Tree {
         File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
         p
     }
-    fn scan(&self) -> Vec<Item> {
+    fn scan(&self) -> Vec<Arc<Item>> {
         let (tx, rx) = channel();
         scan(&self.0, &[], Arc::default(), tx);
-        let mut v: Vec<Item> = rx.into_iter().filter_map(|e| if let Event::Found(i) = e { Some(*i) } else { None }).collect();
+        let mut v = listed(rx);
         v.sort_by(|a, b| a.path.cmp(&b.path));
         v
     }
     /// A scan with nothing running, so that the machine it runs on has no say.
-    fn scan_alone(&self) -> Vec<Item> {
+    fn scan_alone(&self) -> Vec<Arc<Item>> {
         self.scan_from(&self.0, None)
     }
-    fn scan_from(&self, root: &Path, home: Option<&Path>) -> Vec<Item> {
+    fn scan_from(&self, root: &Path, home: Option<&Path>) -> Vec<Arc<Item>> {
         let (tx, rx) = channel();
         let uses = OnceLock::new();
         let _ = uses.set(Uses::default());
         scan_as(root, &xcode_places(home), home.map(Path::to_path_buf), uses, Arc::default(), tx);
-        let mut v: Vec<Item> = rx.into_iter().filter_map(|e| if let Event::Found(i) = e { Some(*i) } else { None }).collect();
+        let mut v = listed(rx);
         v.sort_by(|a, b| a.path.cmp(&b.path));
         v
     }
@@ -143,7 +159,7 @@ fn repositories_inside_output_lock_it() {
     t.put("s/.build/checkouts/dep/vendor/inner/.git", 1, 1);
     let locked: Vec<_> = t.scan().iter().map(|i| i.locked.is_some()).collect();
     assert_eq!(locked, [true, false]);
-    assert!(check_before_move(&t.0.join("p/.venv"), Kind::Python, &t.0, &[], None).unwrap_err().contains("repository inside"));
+    assert!(check(&t.0.join("p/.venv"), Kind::Python, &t.0, &[], None).unwrap_err().contains("repository inside"));
 }
 
 #[test]
@@ -167,7 +183,7 @@ fn hard_links_count_once_and_links_are_not_followed() {
     t.put("big/file", 900_000, 1);
     std::os::unix::fs::symlink(t.0.join("big"), t.0.join("p/node_modules/big")).unwrap();
     let on_disk = |p: &str| disk_bytes(&fs::metadata(t.0.join(p)).unwrap());
-    let (own, links) = measure(&t.0.join("p/node_modules"), &AtomicBool::new(false));
+    let (own, links) = measure(&t.0.join("p/node_modules"), &AtomicBool::new(false), |_| ());
     let s = own.with_links(&links);
     assert_eq!(s.files, 3);
     assert_eq!(s.bytes, on_disk("p/node_modules/a") + on_disk("store/c") + on_disk("p/node_modules/d"));
@@ -204,7 +220,7 @@ fn symlinked_folders_are_never_scanned_or_moved() {
     symlink(outside.0.join("p/node_modules"), t.0.join("q/node_modules")).unwrap();
     assert_eq!(t.found(), Vec::<String>::new());
     for p in ["p/node_modules", "q/node_modules"] {
-        assert!(check_before_move(&t.0.join(p), Kind::Node, &t.0, &[], None).is_err(), "{p}");
+        assert!(check(&t.0.join(p), Kind::Node, &t.0, &[], None).is_err(), "{p}");
     }
 }
 
@@ -216,18 +232,18 @@ fn rechecks_right_before_moving() {
     t.put("b/package.json", 1, 1);
     t.put("b/node_modules/x", 1, 1);
     let (root, dir) = (t.0.join("root"), t.0.join("root/a/node_modules"));
-    assert_eq!(check_before_move(&dir, Kind::Node, &root, &[], None), Ok(()));
-    assert!(check_before_move(&t.0.join("b/node_modules"), Kind::Node, &root, &[], None).unwrap_err().contains("outside"));
-    assert!(check_before_move(&root.join("../b/node_modules"), Kind::Node, &root, &[], None).is_err());
-    assert!(check_before_move(&dir, Kind::Node, &dir, &[], None).is_err());
-    assert!(check_before_move(&dir, Kind::Node, &root, &[], Some(&dir)).unwrap_err().contains("home"));
-    assert!(check_before_move(&dir, Kind::Node, &root, &[], Some(&dir.join("me"))).unwrap_err().contains("home"));
-    assert!(check_before_move(Path::new("/"), Kind::Node, Path::new("/"), &[], None).unwrap_err().contains("disk root"));
-    assert!(check_before_move(&dir, Kind::Rust, &root, &[], None).is_err());
+    assert_eq!(check(&dir, Kind::Node, &root, &[], None), Ok(()));
+    assert!(check(&t.0.join("b/node_modules"), Kind::Node, &root, &[], None).unwrap_err().contains("outside"));
+    assert!(check(&root.join("../b/node_modules"), Kind::Node, &root, &[], None).is_err());
+    assert!(check(&dir, Kind::Node, &dir, &[], None).is_err());
+    assert!(check(&dir, Kind::Node, &root, &[], Some(&dir)).unwrap_err().contains("home"));
+    assert!(check(&dir, Kind::Node, &root, &[], Some(&dir.join("me"))).unwrap_err().contains("home"));
+    assert!(check(Path::new("/"), Kind::Node, Path::new("/"), &[], None).unwrap_err().contains("disk root"));
+    assert!(check(&dir, Kind::Rust, &root, &[], None).is_err());
     fs::remove_file(marker).unwrap();
-    assert!(check_before_move(&dir, Kind::Node, &root, &[], None).unwrap_err().contains("marker"));
+    assert!(check(&dir, Kind::Node, &root, &[], None).unwrap_err().contains("marker"));
     fs::remove_dir_all(&dir).unwrap();
-    assert!(check_before_move(&dir, Kind::Node, &root, &[], None).unwrap_err().contains("gone"));
+    assert!(check(&dir, Kind::Node, &root, &[], None).unwrap_err().contains("gone"));
 }
 
 #[test]
@@ -244,10 +260,10 @@ fn committed_output_is_refused() {
     assert_eq!(t.scan()[0].locked, None);
     run(&["add", "-f", "node_modules"]);
     assert!(t.scan()[0].locked.is_some());
-    assert!(check_before_move(&a.join("node_modules"), Kind::Node, &t.0, &[], None).unwrap_err().contains("Git"));
+    assert!(check(&a.join("node_modules"), Kind::Node, &t.0, &[], None).unwrap_err().contains("Git"));
     fs::write(a.join(".git/index"), "damaged").unwrap();
     assert!(t.scan()[0].locked.is_some_and(|w| w.contains("could not read")));
-    assert!(check_before_move(&a.join("node_modules"), Kind::Node, &t.0, &[], None).is_err());
+    assert!(check(&a.join("node_modules"), Kind::Node, &t.0, &[], None).is_err());
 }
 
 #[test]
@@ -396,7 +412,7 @@ fn finds_what_xcode_really_writes() {
     let search = || {
         let (tx, rx) = channel();
         scan(&t.0, &places, Arc::default(), tx);
-        let mut v: Vec<Item> = rx.into_iter().filter_map(|e| if let Event::Found(i) = e { Some(*i) } else { None }).collect();
+        let mut v = listed(rx);
         v.sort_by(|a, b| a.path.cmp(&b.path));
         v
     };
@@ -412,7 +428,7 @@ fn finds_what_xcode_really_writes() {
     // None of what Xcode wrote looks like someone's own, and someone's own does.
     std::thread::sleep(Duration::from_secs(65));
     for i in &items {
-        assert_eq!(made::by_hand(i.found.kind, &i.path, &HashSet::new()), None, "{}", i.path.display());
+        assert_eq!(by_hand(i.found.kind, &i.path, &HashSet::new()), None, "{}", i.path.display());
         let mut folders = vec![i.path.clone()];
         let mut n = 0;
         while n < folders.len() {
@@ -425,7 +441,7 @@ fn finds_what_xcode_really_writes() {
                 let p = folder.join(file);
                 fs::write(&p, "mine").unwrap();
                 put += 1;
-                if made::by_hand(i.found.kind, &i.path, &HashSet::new()).is_none() {
+                if by_hand(i.found.kind, &i.path, &HashSet::new()).is_none() {
                     missed.push(p.clone());
                 }
                 fs::remove_file(&p).unwrap();
@@ -435,7 +451,7 @@ fn finds_what_xcode_really_writes() {
         assert!(missed.is_empty());
     }
     // To the Trash and back, then once more, and Xcode makes it again.
-    assert_eq!(check_before_move(&kit.path, Kind::Xcode, &t.0, &places, Some(&home)), Ok(()));
+    assert_eq!(check(&kit.path, Kind::Xcode, &t.0, &places, Some(&home)), Ok(()));
     let trashed = to_bin(&kit.path).unwrap();
     assert!(!kit.path.exists() && trashed.as_deref().is_some_and(Path::exists));
     put_back(&kit.path, trashed.as_deref()).unwrap();
@@ -461,14 +477,14 @@ fn searches_xcodes_own_places_beside_the_chosen_folder() {
     let places = xcode_places(Some(&home));
     let (tx, rx) = channel();
     scan(&root, &places, Arc::default(), tx);
-    let mut got: Vec<Item> = rx.into_iter().filter_map(|e| if let Event::Found(i) = e { Some(*i) } else { None }).collect();
+    let mut got = listed(rx);
     got.sort_by_key(|i| i.path.clone());
-    assert_eq!(got.iter().map(Item::project_name).collect::<Vec<_>>(), ["a", "Module cache", "iPhone18,1 26.1 (23B85)"]);
+    assert_eq!(got.iter().map(|i| i.project_name()).collect::<Vec<_>>(), ["a", "Module cache", "iPhone18,1 26.1 (23B85)"]);
     assert!(got[2].caution.is_some());
     // Movable because the places were searched, and only then.
-    assert_eq!(check_before_move(&got[1].path, Kind::Xcode, &root, &places, Some(&home)), Ok(()));
-    assert!(check_before_move(&got[1].path, Kind::Xcode, &root, &[], Some(&home)).unwrap_err().contains("outside"));
-    assert!(check_before_move(&places[0], Kind::Xcode, &root, &places, Some(&home)).is_err());
+    assert_eq!(check(&got[1].path, Kind::Xcode, &root, &places, Some(&home)), Ok(()));
+    assert!(check(&got[1].path, Kind::Xcode, &root, &[], Some(&home)).unwrap_err().contains("outside"));
+    assert!(check(&places[0], Kind::Xcode, &root, &places, Some(&home)).is_err());
 }
 
 #[test]
@@ -514,7 +530,7 @@ fn selects_only_what_is_old_and_beyond_doubt() {
     t.git("tracked", &["add", "-f", "node_modules"]);
     let now = SystemTime::now();
     let items = t.scan_alone();
-    let easy: Vec<_> = items.iter().filter(|i| i.is_easy(30, now)).map(Item::project_name).collect();
+    let easy: Vec<_> = items.iter().filter(|i| i.is_easy(30, now)).map(|i| i.project_name()).collect();
     assert_eq!(easy, ["old"]);
     let why = |n: &str| items.iter().find(|i| i.project_name() == n).map(|i| i.locked.or(i.caution.as_deref()).unwrap_or("").to_string()).unwrap();
     assert_eq!((why("old"), why("new")), (String::new(), String::new()));
@@ -572,7 +588,7 @@ fn nothing_of_the_system_or_of_programs_is_ever_listed_or_moved() {
     let official = t.put(&format!("{me}/Library/Developer/Xcode/DerivedData/App-x/info.plist"), 1, 400);
     fs::write(official, info_plist("/no/such")).unwrap();
     let home = t.0.join(&me);
-    let names = |v: Vec<Item>| -> Vec<String> { v.iter().map(|i| i.path.strip_prefix(&t.0).unwrap().to_str().unwrap().replace('\\', "/")).collect() };
+    let names = |v: Vec<Arc<Item>>| -> Vec<String> { v.iter().map(|i| i.path.strip_prefix(&t.0).unwrap().to_str().unwrap().replace('\\', "/")).collect() };
     let mut expected: Vec<String> = mine.iter().map(|p| format!("{p}/target")).chain([format!("{me}/Library/Developer/Xcode/DerivedData/App-x")]).collect();
     expected.sort();
     let mut got = names(t.scan_from(&t.0, Some(&home)));
@@ -591,14 +607,14 @@ fn nothing_of_the_system_or_of_programs_is_ever_listed_or_moved() {
         for output in ["node_modules", ".next", "target", "build", "bin", "obj", ".build", ".venv", "venv", "dd"] {
             for kind in [Kind::Node, Kind::Web, Kind::Rust, Kind::Python, Kind::Gradle, Kind::DotNet, Kind::Swift, Kind::Xcode] {
                 for root in [&t.0, &home, &dir] {
-                    assert!(check_before_move(&dir.join(output), kind, root, &xcode_places(Some(&home)), Some(&home)).is_err(), "{place}/{output} as {kind:?}");
+                    assert!(check(&dir.join(output), kind, root, &xcode_places(Some(&home)), Some(&home)).is_err(), "{place}/{output} as {kind:?}");
                     asked += 1;
                 }
             }
         }
     }
     assert!(asked > 5000, "{asked}");
-    assert_eq!(check_before_move(&home.join("Developer/app/target"), Kind::Rust, &home, &[], Some(&home)), Ok(()));
+    assert_eq!(check(&home.join("Developer/app/target"), Kind::Rust, &home, &[], Some(&home)), Ok(()));
 }
 
 #[test]
@@ -630,7 +646,7 @@ fn each_doubt_is_noticed() {
     // The same project, once something uses it.
     let (path, plainly) = (t.0.join("plain/target"), t.0.join("plain"));
     let found = classify(&path).unwrap();
-    let doubt = |uses: Uses| Doubts { found: &found, path: &path, size: Size::default(), git: Git::Ignored, uses: &uses, home: None, sources: &HashSet::new() }.worst().unwrap_or_default();
+    let doubt = |uses: Uses| Doubts { found: &found, path: &path, size: Size::default(), git: Git::Ignored, uses: &uses, home: None, by_hand: None }.worst().unwrap_or_default();
     let program = |name: &str, at: PathBuf, works_in: bool| Uses { programs: vec![(name.into(), at, works_in)], ..Uses::default() };
     assert_eq!(doubt(Uses::default()), "");
     assert!(doubt(program("node", plainly.clone(), true)).starts_with("In use"));
@@ -667,9 +683,9 @@ fn code_inside_a_python_environment_locks_it() {
             t.put(&format!("{name}/env/{f}"), 1, 90);
         }
     }
-    let locked: Vec<_> = t.scan_alone().iter().map(|i| i.locked == Some(STRANGERS)).collect();
+    let locked: Vec<_> = t.scan_alone().iter().map(|i| i.locked == Some("Other files are in it. They may be your own work.")).collect();
     assert_eq!(locked, [false, true, true]);
-    assert_eq!(check_before_move(&t.0.join("mixed/env"), Kind::Python, &t.0, &[], None), Err(STRANGERS.into()));
+    assert_eq!(check(&t.0.join("mixed/env"), Kind::Python, &t.0, &[], None), Err("Other files are in it. They may be your own work.".into()));
 }
 
 #[test]
@@ -803,7 +819,7 @@ let mine = format!("{d}/{out}/{}mine-in-{n}.{}", ["", "debug/", "deep/er/"][roll
         }
         // Then everything that can be ticked is moved, and every byte must be in its place or in the bin.
         for i in items.iter().filter(|i| i.locked.is_none()) {
-            check_before_move(&i.path, i.found.kind, &base, &[], None).unwrap();
+            check(&i.path, i.found.kind, &base, &[], None).unwrap();
             crate::demo::move_to_sample_bin(&base, &i.path).unwrap();
         }
         let after = files();
@@ -920,7 +936,7 @@ mod windows {
         let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(plain(&link)).arg(plain(&t.0.join("mine"))).output().unwrap();
         assert!(made.status.success() && link.join("precious.txt").exists());
         assert!(!is_real_dir(&link), "a junction counts as a folder");
-        assert_eq!(measure(&dir, &AtomicBool::new(false)).0.files, 2);
+        assert_eq!(measure(&dir, &AtomicBool::new(false), |_| ()).0.files, 2);
         to_bin(&dir).unwrap();
         assert!(outside.exists());
         // Explorer empties the bin with the same shell operation.
@@ -967,13 +983,13 @@ fn the_samples_can_be_searched() {
     let d = crate::demo::Demo::create().unwrap();
     let (tx, rx) = channel();
     scan(&d.root, &[], Arc::default(), tx);
-    let items: Vec<Item> = rx.into_iter().filter_map(|e| if let Event::Found(i) = e { Some(*i) } else { None }).collect();
+    let items = listed(rx);
     assert_eq!(items.len(), 17);
     let now = SystemTime::now();
     let easy = items.iter().filter(|i| i.is_easy(30, now)).count();
     assert_eq!(easy, 11, "{:?}", items.iter().map(|i| (i.project_name(), i.caution.clone())).collect::<Vec<_>>());
     for i in items.iter().filter(|i| i.locked.is_none()) {
-        assert_eq!(check_before_move(&i.path, i.found.kind, &d.root, &[], home().as_deref()), Ok(()));
+        assert_eq!(check(&i.path, i.found.kind, &d.root, &[], home().as_deref()), Ok(()));
     }
 }
 
@@ -987,7 +1003,7 @@ fn tells_real_output_from_what_people_put_there() {
     let uses = OnceLock::new();
     let _ = uses.set(Uses::default());
     scan_as(&root, &[], None, uses, Arc::default(), tx);
-    let mut items: Vec<Item> = rx.into_iter().filter_map(|e| if let Event::Found(i) = e { Some(*i) } else { None }).collect();
+    let mut items = listed(rx);
     items.sort_by(|a, b| a.path.cmp(&b.path));
     assert!(items.len() >= 5, "too few tools: {}", items.len());
     if let Some((n, of)) = std::env::var("SHARE").ok().and_then(|s| s.split_once('/').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))) {
@@ -999,7 +1015,7 @@ fn tells_real_output_from_what_people_put_there() {
         let project = i.path.parent().unwrap();
         let names = sources(project, &AtomicBool::new(false)).1;
         let name = i.path.strip_prefix(&root).unwrap().display().to_string();
-        let hand = || made::by_hand(i.found.kind, &i.path, &names);
+        let hand = || by_hand(i.found.kind, &i.path, &names);
         eprintln!("REAL {name}: {} files, {}. {}", i.size.files, human(i.size.bytes), i.locked.or(i.caution.as_deref()).unwrap_or("no doubt"));
         if let Some(f) = hand() {
             wrong.push(format!("{name}: a build made {f}"));
@@ -1070,7 +1086,7 @@ fn tells_real_output_from_what_people_put_there() {
 fn installed_packages_are_known_by_their_record() {
     let t = Tree::new("record");
     let later = |p: &PathBuf| File::options().write(true).open(p).unwrap().set_modified(SystemTime::now() + Duration::from_secs(3600)).unwrap();
-    let ask = |kind, dir: &str| made::by_hand(kind, &t.0.join(dir), &HashSet::new());
+    let ask = |kind, dir: &str| by_hand(kind, &t.0.join(dir), &HashSet::new());
     // Node: the lockfile knows the packages, and the record knows when they came.
     fs::write(t.put("web/package-lock.json", 1, 9), r#"{"node_modules/@a/b":{},"node_modules/c":{}}"#).unwrap();
     for f in [".package-lock.json", "@a/b/notes.docx", "c/readme.txt", "c/x.js"] {
@@ -1105,7 +1121,7 @@ fn xcodes_shared_caches_are_xcodes() {
     for f in ["generic/lock", "generic/v1.1/actions.db", "1OWCZJYTF40B2/SwiftShims.pcm", "modules.timestamp", "Session.modulevalidation"] {
         t.put(&format!("CompilationCache.noindex/{f}"), 1, 9);
     }
-    let ask = || made::by_hand(Kind::Xcode, &t.0.join("CompilationCache.noindex"), &HashSet::new());
+    let ask = || by_hand(Kind::Xcode, &t.0.join("CompilationCache.noindex"), &HashSet::new());
     assert_eq!(ask(), None);
     t.put("CompilationCache.noindex/generic/ideas.txt", 1, 9);
     assert_eq!(ask().as_deref(), Some("generic/ideas.txt"));
@@ -1123,7 +1139,7 @@ fn notices_what_changed_since_the_search() {
     t.git("a", &["init", "-q"]);
     t.git("a", &["add", "."]);
     let item = t.scan_alone().remove(0);
-    let again = || look_again(&item.path, &item.found, item.caution.as_deref(), item.changed, &Uses::default(), None);
+    let again = || check_before_move(&item, &t.0, &[], None, Some(&Uses::default()));
     assert_eq!((item.caution.as_deref(), again()), (None, Ok(())));
     // A build, an edit, a note of someone's, and a program: each stops the move.
     let x = t.put("a/target/debug/deps/x.rlib", 1, 1);
@@ -1138,7 +1154,7 @@ fn notices_what_changed_since_the_search() {
     fs::remove_file(note).unwrap();
     assert_eq!(again(), Ok(()));
     let busy = Uses { programs: vec![("node".into(), t.0.join("a"), true)], ..Uses::default() };
-    assert!(look_again(&item.path, &item.found, None, item.changed, &busy, None).unwrap_err().contains("In use"));
+    assert!(check_before_move(&item, &t.0, &[], None, Some(&busy)).unwrap_err().contains("node is using it"));
 }
 
 /// Tools also come back alone, long after the last build. Nothing of that is someone's own.
@@ -1164,7 +1180,7 @@ fn tools_may_come_back_later() {
             let p = t.put(&format!("{dir}/{f}"), 1, 9);
             File::options().write(true).open(&p).unwrap().set_modified(SystemTime::now() + Duration::from_secs(3600 * (1 + hour as u64 / 2))).unwrap();
         }
-        let ask = || made::by_hand(kind, &t.0.join(&dir), &HashSet::new());
+        let ask = || by_hand(kind, &t.0.join(&dir), &HashSet::new());
         assert_eq!(ask(), None, "{kind:?} {dir}");
         // And in the middle of all that, someone's note is still seen.
         for f in ["ideas.txt", "holiday.mov"] {

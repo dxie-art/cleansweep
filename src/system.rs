@@ -1,6 +1,6 @@
 //! What the app asks this computer.
 
-use crate::kind::is_real_dir;
+use crate::kind::{entries, is_real_dir};
 use crate::size::measure;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,7 +42,7 @@ pub fn home() -> Option<PathBuf> {
 /// Folders in the home folder that people keep projects in.
 pub fn likely_folders(home: Option<&Path>) -> Vec<PathBuf> {
     const NAMES: [&str; 9] = ["developer", "projects", "code", "dev", "src", "repos", "github", "workspace", "sites"];
-    let all = home.and_then(|h| fs::read_dir(h).ok()).into_iter().flatten().flatten();
+    let all = home.into_iter().flat_map(entries);
     let mut found: Vec<PathBuf> = all.filter(|e| e.file_name().to_str().is_some_and(|n| NAMES.contains(&n.to_lowercase().as_str()))).map(|e| e.path()).filter(|p| is_real_dir(p)).collect();
     found.sort();
     found
@@ -89,7 +89,7 @@ pub fn old_simulators(home: Option<&Path>) -> Option<(usize, u64)> {
     let o = Command::new("xcrun").args(["simctl", "list", "devices", "unavailable"]).output().ok()?;
     let text = String::from_utf8_lossy(&o.stdout).into_owned();
     let ids = unavailable_ids(&text);
-    let bytes = ids.iter().map(|id| measure(&devices.join(id), &AtomicBool::new(false)).0.bytes).sum();
+    let bytes = ids.iter().map(|id| measure(&devices.join(id), &AtomicBool::new(false), |_| ()).0.bytes).sum();
     (!ids.is_empty()).then_some((ids.len(), bytes))
 }
 

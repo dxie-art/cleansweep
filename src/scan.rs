@@ -1,10 +1,10 @@
 //! The search, and the last look before a move.
 
 use crate::kind::*;
-use crate::made;
+use crate::made::Judge;
 use crate::safe::*;
 use crate::size::*;
-use crate::system::home;
+use crate::system::{home, xcode_is_open};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,15 +21,15 @@ pub struct Doubts<'a> {
     pub git: Git,
     pub uses: &'a Uses,
     pub home: Option<&'a Path>,
-    /// The names of the project's own files.
-    pub sources: &'a HashSet<String>,
+    /// A file inside that no build made.
+    pub by_hand: Option<String>,
 }
 
 impl Doubts<'_> {
     /// The most serious doubt. A folder with one is listed, but never selected by the app itself.
     pub fn worst(&self) -> Option<String> {
-        self.about_use().map(str::to_string).or_else(|| made::by_hand(self.found.kind, self.path, self.sources).map(|f| format!("{BY_HAND}{f}. No build made this. It may be yours.")))
-            .or_else(|| self.about_making_it_again().map(str::to_string))
+        let by_hand = || self.by_hand.as_ref().map(|f| format!("Has {f}. No build made this. It may be yours."));
+        self.about_use().map(str::to_string).or_else(by_hand).or_else(|| self.about_making_it_again().map(str::to_string))
     }
 
     fn about_use(&self) -> Option<&'static str> {
@@ -60,7 +60,7 @@ impl Doubts<'_> {
         let has = |names: &[&str]| first_file(project, names).is_some();
         match self.git {
             Git::NotIgnored => return Some("Git does not ignore it. It may hold new work."),
-            Git::None if !matches!(kind, Xcode | Device) => return Some("Not in Git. Check that this is a project of yours, not a program."),
+            Git::None if !kind.of_xcode() => return Some("Not in Git. Check that this is a project of yours, not a program."),
             _ => {}
         }
         match kind {
@@ -73,8 +73,6 @@ impl Doubts<'_> {
         }
     }
 }
-pub const BY_HAND: &str = "Has ";
-
 /// Newest modified time and the names of the project's own files, leaving out build output and `.git`.
 pub fn sources(project: &Path, cancel: &AtomicBool) -> (Option<SystemTime>, HashSet<String>) {
     let (mut newest, mut names) = (None, HashSet::new());
@@ -83,7 +81,7 @@ pub fn sources(project: &Path, cancel: &AtomicBool) -> (Option<SystemTime>, Hash
         if cancel.load(Ordering::Relaxed) {
             return (None, names);
         }
-        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+        for e in entries(&d) {
             let (Ok(t), p) = (e.file_type(), e.path()) else { continue };
             let name = e.file_name();
             if t.is_dir() {
@@ -104,15 +102,17 @@ pub fn days_since(t: SystemTime, now: SystemTime) -> u64 {
     now.duration_since(t).unwrap_or(Duration::ZERO).as_secs() / 86_400
 }
 
-/// A Python environment is only what the tools put there. People also write their code inside it.
-pub fn has_strangers(kind: Kind, dir: &Path) -> bool {
+/// Why a build folder must stay, whatever Git and the person say.
+fn must_stay(kind: Kind, dir: &Path, size: &Size) -> Option<&'static str> {
     const OWN: [&str; 14] =
         ["bin", "scripts", "lib", "lib64", "include", "share", "etc", "man", "pyvenv.cfg", ".gitignore", "cachedir.tag", ".lock", ".ds_store", "pip-selfcheck.json"];
-    kind == Kind::Python && fs::read_dir(dir).is_ok_and(|mut all| all.any(|e| e.is_ok_and(|e| !e.file_name().to_str().is_some_and(|n| OWN.contains(&n.to_lowercase().as_str())))))
+    if size.holds_repo {
+        return Some("It has a git repository inside. That may be your own work.");
+    }
+    // A Python environment is only what the tools put there. People also write their code inside it.
+    let strange = |e: std::io::Result<fs::DirEntry>| e.is_ok_and(|e| !e.file_name().to_str().is_some_and(|n| OWN.contains(&n.to_lowercase().as_str())));
+    (kind == Kind::Python && fs::read_dir(dir).is_ok_and(|mut all| all.any(strange))).then_some("Other files are in it. They may be your own work.")
 }
-pub const STRANGERS: &str = "Other files are in it. They may be your own work.";
-
-pub const HOLDS_REPO: &str = "It has a git repository inside. That may be your own work.";
 
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -154,7 +154,7 @@ impl Item {
 }
 
 pub enum Event {
-    Found(Box<Item>),
+    Found(Arc<Item>),
     Done { cancelled: bool },
 }
 
@@ -208,33 +208,30 @@ impl Scan {
         if self.stopped() {
             return;
         }
-        let (own, links) = measure(&path, &self.progress.cancel);
-        let size = own.with_links(&links);
         let cell = self.projects.lock().unwrap().entry(found.project.clone()).or_default().clone();
         let (changed, sources) = cell.get_or_init(|| {
-            if self.stopped() || matches!(found.kind, Kind::Xcode | Kind::Device) {
+            if self.stopped() || found.kind.of_xcode() {
                 (fs::metadata(&found.marker).and_then(|m| m.modified()).ok(), HashSet::new())
             } else {
                 sources(&found.project, &self.progress.cancel)
             }
         });
+        let mut judge = Judge::new(found.kind, &path, sources);
+        let (own, links) = measure(&path, &self.progress.cancel, |f| judge.see(f));
+        let (size, by_hand) = (own.with_links(&links), judge.verdict());
         // Used is used, whether the project changed or only what it built.
         let changed = (*changed).max(size.newest);
-        let (git, locked) = match ask_git(&path, found.kind) {
-            _ if size.holds_repo => (Git::None, Some(HOLDS_REPO)),
-            _ if has_strangers(found.kind, &path) => (Git::None, Some(STRANGERS)),
-            Ok(git) => (git, None),
-            Err(why) => (Git::None, Some(why)),
-        };
+        let git = ask_git(&path, found.kind);
+        let locked = must_stay(found.kind, &path, &size).or(git.err());
         if !self.stopped() {
             let home = self.home.as_deref();
             let uses = self.uses.get_or_init(|| Uses::now(home));
-            let caution = if locked.is_some() { None } else { Doubts { found: &found, path: &path, size, git, uses, home, sources }.worst() };
+            let caution = git.ok().filter(|_| locked.is_none()).and_then(|git| Doubts { found: &found, path: &path, size, git, uses, home, by_hand }.worst());
             let of = if found.kind == Kind::Xcode { workspace(&found.marker) } else { None };
             // Only in Xcode's shared place: beside the project, a different path means the project was moved.
             let orphan = path.parent().and_then(Path::file_name).is_some_and(|n| n == "DerivedData") && of.as_deref().is_some_and(is_gone);
             let workspace = of.and_then(|w| Some(w.file_name()?.to_str()?.trim_end_matches(".xcodeproj").trim_end_matches(".xcworkspace").to_string()));
-            let _ = self.tx.send(Event::Found(Box::new(Item { path, found, size, own, links, changed, locked, caution, orphan, workspace })));
+            let _ = self.tx.send(Event::Found(Arc::new(Item { path, found, size, own, links, changed, locked, caution, orphan, workspace })));
         }
     }
 }
@@ -263,24 +260,16 @@ pub fn scan_as(root: &Path, places: &[PathBuf], home: Option<PathBuf>, uses: Onc
     let _ = s.tx.send(Event::Done { cancelled: s.stopped() });
 }
 
-/// Looks again right before a move, maybe hours after the search. Whoever ticked the folder has seen `shown`
-/// and the age from `changed`, and nothing else.
-pub fn look_again(path: &Path, found: &Match, shown: Option<&str>, changed: Option<SystemTime>, uses: &Uses, home: Option<&Path>) -> Result<(), String> {
-    let go = AtomicBool::new(false);
-    let git = ask_git(path, found.kind)?;
-    let (latest, sources) = if matches!(found.kind, Kind::Xcode | Kind::Device) { (None, HashSet::new()) } else { sources(&found.project, &go) };
-    let (own, links) = measure(path, &go);
-    if latest.max(own.newest) > changed {
-        return Err("It was used since the search. Scan again.".into());
+/// Everything that must hold at the moment a folder is moved, maybe hours after the search. Whoever ticked it has
+/// seen its age and its caution, and nothing else. For the samples, nobody looks at what is in use.
+pub fn check_before_move(item: &Item, root: &Path, places: &[PathBuf], home: Option<&Path>, uses: Option<&Uses>) -> Result<(), String> {
+    let (path, found, kind) = (item.path.as_path(), &item.found, item.found.kind);
+    if uses.is_some() && kind.of_xcode() && xcode_is_open() {
+        return Err("Xcode is open. Quit it, then try again.".into());
     }
-    match (Doubts { found, path, size: own.with_links(&links), git, uses, home, sources: &sources }).worst() {
-        Some(now) if shown != Some(now.as_str()) => Err(format!("Something changed since the search. {now}")),
-        _ => Ok(()),
+    if let Some(name) = uses.and_then(|u| u.program_in(path, &found.project)) {
+        return Err(format!("{name} is using it. Quit it, then try again."));
     }
-}
-
-/// Every check that must hold at the moment a folder is moved.
-pub fn check_before_move(path: &Path, kind: Kind, root: &Path, places: &[PathBuf], home: Option<&Path>) -> Result<(), String> {
     if path.parent().is_none() {
         return Err("This is a disk root.".into());
     }
@@ -305,12 +294,21 @@ pub fn check_before_move(path: &Path, kind: Kind, root: &Path, places: &[PathBuf
     if std::env::current_exe().and_then(fs::canonicalize).is_ok_and(|e| e.starts_with(path)) {
         return Err("Cleansweep is running from inside this folder.".into());
     }
-    ask_git(path, kind)?;
-    if measure(path, &AtomicBool::new(false)).0.holds_repo {
-        return Err(HOLDS_REPO.into());
+    let git = ask_git(path, kind)?;
+    let go = AtomicBool::new(false);
+    let (latest, sources) = if uses.is_none() || kind.of_xcode() { (None, HashSet::new()) } else { sources(&found.project, &go) };
+    let mut judge = Judge::new(kind, path, &sources);
+    let (own, links) = measure(path, &go, |f| judge.see(f));
+    if let Some(why) = must_stay(kind, path, &own) {
+        return Err(why.into());
     }
-    if has_strangers(kind, path) {
-        return Err(STRANGERS.into());
+    let Some(uses) = uses else { return Ok(()) };
+    if latest.max(own.newest) > item.changed {
+        return Err("It was used since the search. Scan again.".into());
     }
-    Ok(())
+    let doubt = Doubts { found, path, size: own.with_links(&links), git, uses, home, by_hand: judge.verdict() }.worst();
+    match doubt.filter(|now| item.caution.as_ref() != Some(now)) {
+        Some(now) => Err(format!("Something changed since the search. {now}")),
+        None => Ok(()),
+    }
 }

@@ -153,7 +153,7 @@ enum Moved {
 /// What the last button press did, shown until the next scan.
 #[derive(Default)]
 struct Outcome {
-    moved: Vec<(Item, Option<PathBuf>)>,
+    moved: Vec<(Arc<Item>, Option<PathBuf>)>,
     refused: Vec<(PathBuf, String)>,
     finished: bool,
 }
@@ -162,7 +162,7 @@ struct App {
     root: Option<PathBuf>,
     sample: Option<demo::Demo>,
     home: Option<PathBuf>,
-    items: Vec<Item>,
+    items: Vec<Arc<Item>>,
     picked: HashSet<PathBuf>,
     progress: Arc<Progress>,
     scan: Option<Receiver<Event>>,
@@ -286,7 +286,7 @@ impl App {
                     if i.is_easy(self.min_days, now) {
                         self.picked.insert(i.path.clone());
                     }
-                    self.items.push(*i);
+                    self.items.push(i);
                 }
                 Event::Done { cancelled } => {
                     self.stopped_early = cancelled;
@@ -332,7 +332,7 @@ impl App {
     fn move_picked(&mut self) {
         let Some(root) = self.root.clone() else { return };
         let picked = self.picked_here();
-        let jobs: Vec<_> = self.items.iter().filter(|i| picked.contains(&i.path)).map(|i| (i.path.clone(), i.found.clone(), i.caution.clone(), i.changed)).collect();
+        let jobs: Vec<Arc<Item>> = self.items.iter().filter(|i| picked.contains(&i.path)).cloned().collect();
         let (home, sample) = (self.home.clone(), self.sample.as_ref().map(|s| s.root.clone()));
         let places = if sample.is_some() { vec![] } else { xcode_places(home.as_deref()) };
         self.moving_total = (jobs.len(), self.total().freed());
@@ -341,29 +341,17 @@ impl App {
         self.moving = Some(rx);
         std::thread::spawn(move || {
             let mut uses = (std::time::Instant::now(), Uses::now(home.as_deref()));
-            for (path, found, shown, changed) in jobs {
-                let kind = found.kind;
+            for item in jobs {
                 if sample.is_none() && uses.0.elapsed() > Duration::from_secs(3) {
                     uses = (std::time::Instant::now(), Uses::now(home.as_deref()));
                 }
-                let ready = || {
-                    if sample.is_none() {
-                        if matches!(kind, Kind::Xcode | Kind::Device) && xcode_is_open() {
-                            return Err("Xcode is open. Quit it, then try again.".into());
-                        }
-                        if let Some(name) = uses.1.program_in(&path, if kind == Kind::Xcode { &path } else { path.parent().unwrap_or(&path) }) {
-                            return Err(format!("{name} is using it. Quit it, then try again."));
-                        }
-                    }
-                    check_before_move(&path, kind, &root, &places, home.as_deref())?;
-                    if sample.is_none() { look_again(&path, &found, shown.as_deref(), changed, &uses.1, home.as_deref()) } else { Ok(()) }
-                };
-                let result = ready().and_then(|()| match &sample {
-                    Some(root) => demo::move_to_sample_bin(root, &path).map(Some),
-                    None => to_bin(&path),
+                let ready = check_before_move(&item, &root, &places, home.as_deref(), sample.is_none().then_some(&uses.1));
+                let result = ready.and_then(|()| match &sample {
+                    Some(root) => demo::move_to_sample_bin(root, &item.path).map(Some),
+                    None => to_bin(&item.path),
                 });
                 let lost = result.as_ref().is_err_and(|e| e == LOST);
-                let _ = tx.send(Moved::One(path, result));
+                let _ = tx.send(Moved::One(item.path.clone(), result));
                 if lost {
                     break;
                 }
@@ -841,7 +829,7 @@ impl App {
     fn confirm_box(&mut self, ctx: &egui::Context, now: SystemTime) {
         let (size, here) = (self.total(), self.picked_here());
         let n = here.len();
-        let picked: Vec<&Item> = self.items.iter().filter(|i| here.contains(&i.path)).collect();
+        let picked: Vec<&Item> = self.items.iter().filter(|i| here.contains(&i.path)).map(|i| &**i).collect();
         let names = |it: Vec<&&Item>| {
             let mut v: Vec<String> = it.iter().map(|i| i.project_name()).collect();
             v.dedup();

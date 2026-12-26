@@ -1,6 +1,6 @@
 //! What is off limits, what is in use, and what does Git say?
 
-use crate::kind::{Kind, XCODE_PLACES};
+use crate::kind::{ends_in, entries, Kind, XCODE_PLACES};
 use crate::system::{plain, quiet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -86,7 +86,7 @@ pub fn protected(dir: &Path, home: Option<&Path>) -> Option<&'static str> {
             return Some(HIDDEN);
         }
         // An Electron program keeps its code in resources/app.
-        if PARTS.contains(&name.as_str()) || PACKAGES.iter().any(|p| name.ends_with(p)) || (name == "resources" && at(n + 1) == "app") {
+        if PARTS.contains(&name.as_str()) || ends_in(name, &PACKAGES) || (name == "resources" && at(n + 1) == "app") {
             return Some(PROGRAM);
         }
     }
@@ -161,7 +161,7 @@ pub fn programs() -> Vec<(String, PathBuf, bool)> {
 #[cfg(target_os = "linux")]
 pub fn programs() -> Vec<(String, PathBuf, bool)> {
     let mut found = vec![];
-    for e in fs::read_dir("/proc").into_iter().flatten().flatten() {
+    for e in entries(Path::new("/proc")) {
         let p = e.path();
         if e.file_name().to_str().is_none_or(|n| n.parse::<u32>().is_ok_and(|n| n == std::process::id()) || !n.bytes().all(|b| b.is_ascii_digit())) {
             continue;
@@ -186,7 +186,7 @@ pub fn jobs(home: Option<&Path>) -> String {
     let mut text = String::new();
     let mut folders: Vec<PathBuf> = ["/Library/LaunchAgents", "/Library/LaunchDaemons", "/etc/systemd/system", "/etc/cron.d"].iter().map(PathBuf::from).collect();
     folders.extend(home.into_iter().flat_map(|h| ["Library/LaunchAgents", ".config/systemd/user", ".pm2"].map(|p| h.join(p))));
-    for f in folders.iter().flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten()) {
+    for f in folders.iter().flat_map(|d| entries(d)) {
         let known = f.path().extension().and_then(|x| x.to_str()).is_none_or(|x| ["plist", "service", "timer", "pm2"].contains(&x));
         if known && f.metadata().is_ok_and(|m| m.is_file() && m.len() < 4_000_000) {
             text += &fs::read(f.path()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
@@ -206,7 +206,7 @@ pub fn links(home: Option<&Path>) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> =
         ["/usr/local/bin", "/opt/homebrew/bin", "/usr/local/lib/node_modules", "/opt/homebrew/lib/node_modules"].iter().map(PathBuf::from).collect();
     folders.extend(home.into_iter().flat_map(|h| ["bin", ".local/bin", ".cargo/bin", ".npm-global/bin", ".npm-global/lib/node_modules"].map(|p| h.join(p))));
-    let all = folders.iter().flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten());
+    let all = folders.iter().flat_map(|d| entries(d));
     all.filter(|e| e.file_type().is_ok_and(|t| t.is_symlink())).filter_map(|e| fs::canonicalize(e.path()).ok()).collect()
 }
 
@@ -215,10 +215,6 @@ pub fn git(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
     c.arg("-C").arg(plain(dir)).args(["-c", "core.fsmonitor=false"]).args(args);
     c.env("LC_ALL", "C").env("GIT_OPTIONAL_LOCKS", "0").env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
     c.output().ok()
-}
-
-pub fn repo_root(p: &Path) -> Option<&Path> {
-    p.ancestors().find(|a| a.join(".git").exists())
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -234,20 +230,22 @@ pub enum Git {
 pub fn ask_git(dir: &Path, kind: Kind) -> Result<Git, &'static str> {
     const UNSURE: &str = "Git could not read this repository. It may track files in here.";
     let (Some(parent), Some(name)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str())) else { return Err(UNSURE) };
-    if repo_root(parent).is_none() {
+    if !parent.ancestors().any(|a| a.join(".git").exists()) {
         return Ok(Git::None);
     }
-    let list = |args: &[&str]| match git(parent, &[&["ls-files"], args, &["--", name]].concat()) {
-        Some(o) if o.status.success() => Ok(!o.stdout.is_empty()),
-        Some(_) => Err(UNSURE),
-        None => Err("Git is not installed. Without it, nobody can tell what is yours in here."),
+    // One line for each file in the folder: ? for a new one that Git does not ignore, another letter for one it tracks.
+    let list = match git(parent, &["ls-files", "-t", "--cached", "--others", "--exclude-standard", "--directory", "--", name]) {
+        Some(o) if o.status.success() => o.stdout,
+        Some(_) => return Err(UNSURE),
+        None => return Err("Git is not installed. Without it, nobody can tell what is yours in here."),
     };
-    if list(&[])? {
+    let has = |new: bool| list.split(|b| *b == b'\n').filter_map(|line| line.first()).any(|letter| (*letter == b'?') == new);
+    if has(false) {
         return Err("Git tracks files in here.");
     }
     // A repository around the project, such as one for the whole home folder, says nothing about it.
-    if !matches!(kind, Kind::Xcode | Kind::Device) && !git(parent, &["ls-files", "--", ":(glob)*"]).is_some_and(|o| o.status.success() && !o.stdout.is_empty()) {
+    if !kind.of_xcode() && !git(parent, &["ls-files", "--", ":(glob)*"]).is_some_and(|o| o.status.success() && !o.stdout.is_empty()) {
         return Ok(Git::None);
     }
-    Ok(if list(&["--others", "--exclude-standard", "--directory"])? { Git::NotIgnored } else { Git::Ignored })
+    Ok(if has(true) { Git::NotIgnored } else { Git::Ignored })
 }
