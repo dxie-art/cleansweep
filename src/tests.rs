@@ -374,6 +374,29 @@ fn finder_puts_a_renamed_folder_back() {
     assert!(a.join("old").exists() && b.join("new").exists() && !first.exists() && !second.exists());
 }
 
+/// A copy of this very program, under the name of Xcode, keeps Xcode's folders where they are.
+#[cfg(target_os = "macos")]
+#[test]
+fn waits_until_xcode_is_closed() {
+    if std::env::var_os("STAY_OPEN").is_some() {
+        return std::thread::sleep(Duration::from_secs(20));
+    }
+    let t = Tree::new("open");
+    let xcode = t.0.join("Xcode");
+    fs::copy(std::env::current_exe().unwrap(), &xcode).unwrap();
+    let path = t.0.join("DerivedData/App");
+    let found = Match { kind: Kind::Xcode, project: path.clone(), marker: path.join("info.plist") };
+    let item = Item { path, found, size: Size::default(), own: Size::default(), links: Links::new(), changed: None, locked: None, caution: None, orphan: false, workspace: None };
+    let ask = || check_before_move(&item, &t.0, &[], None, Some(&Uses::default())).unwrap_err();
+    let mut running = Command::new(xcode).arg("waits_until").env("STAY_OPEN", "1").spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let while_open = ask();
+    running.kill().unwrap();
+    running.wait().unwrap();
+    assert!(while_open.starts_with("Xcode is open"), "{while_open}");
+    assert!(!ask().starts_with("Xcode is open"));
+}
+
 /// Builds a package the ways people do, then reads back what Xcode really wrote. Needs Xcode.
 #[cfg(target_os = "macos")]
 #[test]
@@ -1181,6 +1204,32 @@ fn notices_what_changed_since_the_search() {
     assert_eq!(again(), Ok(()));
     let busy = Uses { programs: vec![("node".into(), t.0.join("a"), true)], ..Uses::default() };
     assert!(check_before_move(&item, &t.0, &[], None, Some(&busy)).unwrap_err().contains("node is using it"));
+}
+
+/// Documentation lies where Rust puts it. But this file came hours after everything else, and alone.
+#[test]
+fn a_file_that_comes_alone_is_someones() {
+    let t = Tree::new("alone");
+    let kept = t.put("target/doc/ideas.txt", 1, 9);
+    t.put("target/debug/deps/a.rlib", 1, 9);
+    let ask = || by_hand(Kind::Rust, &t.0.join("target"), &HashSet::new());
+    assert_eq!(ask(), None);
+    File::options().write(true).open(kept).unwrap().set_modified(SystemTime::now() + Duration::from_secs(3 * 3600)).unwrap();
+    assert_eq!(ask().as_deref(), Some("doc/ideas.txt"));
+}
+
+#[test]
+fn putting_back_never_replaces_anything() {
+    let t = Tree::new("back");
+    t.put("bin/target-1/old", 1, 1);
+    let (from, to) = (t.0.join("bin/target-1"), t.0.join("a/target"));
+    assert!(put_back(&to, Some(&from)).unwrap_err().contains("project it belongs to is gone"));
+    fs::create_dir_all(&to).unwrap();
+    assert!(put_back(&to, Some(&from)).unwrap_err().contains("new folder"));
+    assert!(from.join("old").exists());
+    fs::remove_dir(&to).unwrap();
+    assert_eq!(put_back(&to, Some(&from)), Ok(()));
+    assert!(to.join("old").exists() && !from.exists());
 }
 
 /// Tools also come back alone, long after the last build. Nothing of that is someone's own.
